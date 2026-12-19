@@ -31,7 +31,7 @@ struct AoParams {
     steps: f32,
     _pad: vec2<f32>,
 };
-@group(1) @binding(0) var<uniform> p: AoParams;
+@group(0) @binding(1) var<uniform> p: AoParams;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use vermeer_passes::program::DrawProgram;
 use vermeer_passes::run::{Attach, Bind, DrawCall, Frame, Made, Memory, Pool, Programs, Sent};
 
+use super::ao::AoParams;
 use super::floor::FloorGlobals;
 use super::sky::SkyGlobals;
 use crate::error::{MapError, RenderError};
@@ -22,6 +23,8 @@ const SKY: usize = 0;
 const CLEAR: usize = 1;
 /// The floor backstop: its pipeline was `floor.rs`'s, its shader is the same. Writes depth (less or equal).
 const FLOOR: usize = 2;
+/// The ambient-occlusion bake into its half-float field, from the shadow heights read by texel (`ao_shader.wgsl`).
+const AO: usize = 3;
 
 const CLEAR_WGSL: &str = "
 @vertex
@@ -29,8 +32,9 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { return ve
 @fragment
 fn fs() -> @location(0) vec4<f32> { return vec4<f32>(0.0); }";
 
-/// How many made shapes are kept: a frame has three (sky and floor, sky alone, neither), each again after a resize.
-const SHAPES: usize = 6;
+/// How many made shapes are kept: a frame has three (sky and floor, sky alone, neither), each with a bake or not, each
+/// again after a resize.
+const SHAPES: usize = 12;
 
 pub(crate) struct RunPasses {
     programs: Programs,
@@ -53,6 +57,8 @@ impl RunPasses {
             program("sky", include_str!("sky_shader.wgsl"), "vs_main", "fs_main", "")?,
             program("clear", CLEAR_WGSL, "vs", "fs", "")?,
             program("floor", include_str!("floor_shader.wgsl"), "vs_main", "fs_main", ground)?,
+            DrawProgram::new(include_str!("ao_shader.wgsl"), r#"{"name":"ao","vertex":"vs_ao","fragment":"fs_ao","targets":["r16float"]}"#)
+                .map_err(|e| MapError::Run(format!("the ao program: {e}")))?,
         ];
         let programs = Programs::with_draws(timeline, Vec::new(), draws).map_err(|e| MapError::Run(e.to_string()))?;
         let pool = Pool::new(&programs);
@@ -63,8 +69,20 @@ impl RunPasses {
     /// `sky` is given, and the floor when `floor` is, which clears `depth` (the multisampled depth target) and writes
     /// it. Submitted before the frame pass the host submits after, which draws over it. Answers whether it cleared
     /// `depth`: when it did not, the frame pass clears it itself.
-    pub(crate) fn start(&mut self, colour: &Memory, depth: &Memory, clear: wgpu::Color, sky: Option<&SkyGlobals>, floor: Option<&FloorGlobals>) -> Result<bool, RenderError> {
+    /// `ao`, when given, is the bake of the ambient-occlusion field (its memory) from the shadow heights (theirs), drawn
+    /// first.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start(&mut self, colour: &Memory, depth: &Memory, clear: wgpu::Color, sky: Option<&SkyGlobals>, floor: Option<&FloorGlobals>, ao: Option<(&Memory, &Memory, &AoParams)>) -> Result<bool, RenderError> {
         let mut frame = Frame::new(&self.programs);
+        let mut wanted = Vec::with_capacity(3);
+        if let Some((field, heights, params)) = ao {
+            let field = frame.import(field.clone());
+            let baked = frame.after(field).map_err(RenderError::run)?;
+            let heights = frame.import(heights.clone());
+            let binds = vec![(0, Bind::Read(heights)), (1, Bind::Uniform(bytemuck::bytes_of(params).to_vec()))];
+            frame.draw(AO, vec![Attach::Clear { to: baked, value: [0.0; 4] }], None, binds, vec![DrawCall { vertices: 3, instances: 1, first_vertex: 0 }]).map_err(RenderError::run)?;
+            wanted.push(baked);
+        }
         let target = frame.import(colour.clone());
         let mut on = frame.after(target).map_err(RenderError::run)?;
         let attach = vec![Attach::Clear { to: on, value: [clear.r, clear.g, clear.b, clear.a] }];
@@ -74,7 +92,6 @@ impl RunPasses {
             None => frame.draw(CLEAR, attach, None, Vec::new(), triangle()),
         }
         .map_err(RenderError::run)?;
-        let mut wanted = Vec::with_capacity(2);
         if let Some(globals) = floor {
             let held = frame.import(depth.clone());
             let cleared = frame.after(held).map_err(RenderError::run)?;

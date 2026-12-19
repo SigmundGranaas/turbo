@@ -1315,6 +1315,8 @@ struct ShadowKey {
 /// What Run's passes draw at the frame's start, decided as the frame is recorded and run once its uploads are handed
 /// over: the background, the sky and the floor, each when drawn.
 struct RunStart {
+    /// The ambient-occlusion bake, when the field's region changed: drawn first, read by the relief.
+    ao: Option<crate::render::ao::AoParams>,
     clear: wgpu::Color,
     sky: Option<crate::render::sky::SkyGlobals>,
     floor: Option<crate::render::floor::FloorGlobals>,
@@ -1336,8 +1338,10 @@ impl Map {
         let renderer = Renderer::new(&device, &queue, &timeline, surface_format, initial_size)?;
         // Every pipeline draws inside the one frame pass, whose MSAA colour
         // target matches the surface format and resolves straight to it.
-        let shadow_map = ShadowMap::new(&device, &queue);
-        let ao = AoField::new(&device, queue.clone(), &shadow_map.height_tex_layout);
+        // The shadow field's heights and the ambient-occlusion field: what drawing the relief takes.
+        let fields = timeline.memory().account("turbomap.fields", vermeer_gpu::Hold::Shown);
+        let shadow_map = ShadowMap::new(&device, &fields, &queue);
+        let ao = AoField::new();
         // Built before the layer stack so displacement-capable pipelines can
         // borrow its DEM bind-group layout (group 2) for draping.
         let shared = TerrainShared::new(&device, &queue);
@@ -3804,7 +3808,9 @@ impl Map {
         // Run's passes run once the frame's uploads are on their way, so what they read (this frame's uploads) is on
         // the device before them: a queue's writes take effect at its next submission, which is Run's.
         let Renderer { run, targets, .. } = &mut self.renderer;
-        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref())?;
+        let shadow = &self.terrain.shadow_map;
+        let ao = start.ao.as_ref().map(|params| (&shadow.ao, &shadow.height, params));
+        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref(), ao)?;
         Ok(())
     }
 
@@ -3945,6 +3951,7 @@ impl Map {
         // sun-independent, so the keyed field is reused across the day cycle and
         // recomputed only when the region/DEM changes. Runs after the heightfield
         // upload and before the frame pass that samples the field.
+        let mut ao_bake = None;
         if self.terrain.data.is_some() && self.terrain.shadow.key.is_some() {
             let key = AoKey {
                 origin: [
@@ -3960,22 +3967,8 @@ impl Map {
                     .unwrap_or(0),
             };
             let world_size = self.terrain.shadow.world_size;
-            if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-                ts.scope_begin("ao", encoder);
-            }
-            let t = &mut self.terrain;
-            graph.run_encoder(&Self::PASS_AO_ACCUMULATE, encoder, |enc| {
-                t.ao.accumulate(
-                    enc,
-                    &t.shadow_map.height_tex_bind_group,
-                    t.shadow_map.ao_view(),
-                    key,
-                    world_size,
-                );
-            });
-            if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-                ts.scope_end(encoder);
-            }
+            let ao = &mut self.terrain.ao;
+            ao_bake = graph.run_now(&Self::PASS_AO_ACCUMULATE, || ao.bake(key, world_size)).flatten();
         }
 
         let first_visible = self.first_visible_layer_index();
@@ -4185,6 +4178,7 @@ impl Map {
         // camera is tilted, and the floor below the terrain (which clears the depth and writes it), each unless its
         // pass is masked off. Submitted now; the frame pass draws over it, loading the depth the floor wrote.
         let start = RunStart {
+            ao: ao_bake,
             clear,
             sky: frame.sky_globals.filter(|_| graph.run_now(&Self::PASS_SKY, || ()).is_some()),
             floor: frame.floor_globals.filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some()),

@@ -42,22 +42,18 @@ pub(crate) struct ShadowMap {
     pub(crate) layout: Arc<wgpu::BindGroupLayout>,
     /// Bind group for that layout — what each raster draw binds at `@group(3)`.
     pub(crate) bind_group: wgpu::BindGroup,
-    /// Texture-only layout + bind group for the AO accumulation pass's INPUT
-    /// (it reads the heightfield with `textureLoad`, no sampler). Kept separate
-    /// from `layout` so the AO pass never binds the AO texture as both its input
-    /// and its render target.
-    pub(crate) height_tex_layout: Arc<wgpu::BindGroupLayout>,
-    pub(crate) height_tex_bind_group: wgpu::BindGroup,
     texture: wgpu::Texture,
-    /// World-locked accumulated ambient-occlusion field (same grid + extent as
-    /// the heightfield). Written by the AO accumulation pass, sampled by the
+    /// The heightfield as Run memory: what Run's ambient-occlusion bake reads by texel.
+    pub(crate) height: vermeer_passes::run::Memory,
+    /// World-locked ambient-occlusion field (same grid + extent as the
+    /// heightfield), as Run memory: baked by Run (`run_passes`), sampled by the
     /// terrain shader.
-    ao_view: wgpu::TextureView,
+    pub(crate) ao: vermeer_passes::run::Memory,
     queue: crate::upload::UploadQueue,
 }
 
 impl ShadowMap {
-    pub(crate) fn new(device: &wgpu::Device, queue: &crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, account: &vermeer_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
         let layout = Arc::new(
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("turbomap-shadow-bgl"),
@@ -99,23 +95,7 @@ impl ShadowMap {
                 ],
             }),
         );
-        // Texture-only layout for the AO pass input (heightfield via textureLoad).
-        let height_tex_layout = Arc::new(device.create_bind_group_layout(
-            &wgpu::BindGroupLayoutDescriptor {
-                label: Some("turbomap-height-tex-bgl"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
-            },
-        ));
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-shadow-heightfield"),
             size: wgpu::Extent3d {
                 width: HEIGHT_DIM as u32,
@@ -131,7 +111,7 @@ impl ShadowMap {
         });
         // AO field texture: rendered into by the accumulation pass (additive
         // blend), sampled by the terrain shader.
-        let ao_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let ao_texture = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-ao-field"),
             size: wgpu::Extent3d {
                 width: HEIGHT_DIM as u32,
@@ -212,29 +192,15 @@ impl ShadowMap {
                 },
             ],
         });
-        let height_tex_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-height-tex-bg"),
-            layout: &height_tex_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        });
+        drop((view, ao_view));
         Self {
             layout,
             bind_group,
-            height_tex_layout,
-            height_tex_bind_group,
-            texture,
-            ao_view,
+            texture: wgpu::Texture::clone(&texture),
+            height: vermeer_passes::run::Memory::texture(texture),
+            ao: vermeer_passes::run::Memory::texture(ao_texture),
             queue: queue.clone(),
         }
-    }
-
-    /// The AO field's render target view — the AO accumulation pass renders into
-    /// this; the raster `@group(3)` samples it.
-    pub(crate) fn ao_view(&self) -> &wgpu::TextureView {
-        &self.ao_view
     }
 
     /// Upload the assembled heightfield (world-z elevations, row-major, `HEIGHT_DIM²`).
