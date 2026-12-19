@@ -551,12 +551,11 @@ impl Sim {
         // Render a real frame and measure it.
         let engine = &mut self.engine;
         let queue = &self.gpu.queue;
-        let img = render_to_image(&self.gpu, self.width, self.height, |enc, view| {
+        let img = render_to_image(&self.gpu, self.width, self.height, |target| {
             engine
-                .render(enc, view, &mut turbomap_core::upload::QueueUploader(queue))
+                .render(target, &mut turbomap_core::upload::QueueUploader(queue))
                 .expect("the frame renders: a queue takes every upload and the camera is finite")
         });
-        self.engine.after_submit();
 
         let blank_frac = fraction_near(&img, ONSCREEN_CLEAR_SRGB, 6);
         let diff_frac = match &self.prev {

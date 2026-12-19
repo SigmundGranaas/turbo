@@ -420,15 +420,14 @@ fn bundled_pmtiles_scene_is_fully_offline_via_the_production_resolver() {
         plan.start.len()
     );
 
-    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
 
     // Coverage census — the map is genuinely there, not just "no errors".
     let near =
@@ -542,15 +541,14 @@ fn a_chained_source_renders_offline_and_surfaces_detail_to_the_host() {
         unserved_visible.is_empty(),
         "every visible-zoom tile must come from the bundle, got {unserved_visible:?}"
     );
-    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
     let near =
         |p: &image::Rgba<u8>, rgb: [u8; 3], tol: u8| (0..3).all(|i| p.0[i].abs_diff(rgb[i]) <= tol);
     let water = image
@@ -615,15 +613,14 @@ fn omt_schema_renders_from_a_pmtiles_archive() {
     );
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
 
     let near =
         |p: &image::Rgba<u8>, rgb: [u8; 3], tol: u8| (0..3).all(|i| p.0[i].abs_diff(rgb[i]) <= tol);

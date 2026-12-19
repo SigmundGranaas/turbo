@@ -147,15 +147,13 @@ fn zoom_curve_colour_updates_without_retessellation() {
     assert!(loaded.vector_tiles > 0, "route should load: {loaded:?}");
 
     // At zoom 9.0 the curve is fully RED.
-    let img = render_to_image(&gpu, 512, 384, |enc, v| {
+    let img = render_to_image(&gpu, 512, 384, |target| {
         e.render(
-            enc,
-            v,
+            target,
             &mut turbomap_core::upload::QueueUploader(&gpu.queue),
         )
         .expect("the frame renders: a queue takes every upload and the camera is finite")
     });
-    e.after_submit();
     let (r1, g1, b1) = avg_line_color(&img);
     assert!(
         r1 > b1 + 30.0,
@@ -171,15 +169,13 @@ fn zoom_curve_colour_updates_without_retessellation() {
         "a zoom change within one tile level must not re-tessellate, got {after:?}"
     );
 
-    let img = render_to_image(&gpu, 512, 384, |enc, v| {
+    let img = render_to_image(&gpu, 512, 384, |target| {
         e.render(
-            enc,
-            v,
+            target,
             &mut turbomap_core::upload::QueueUploader(&gpu.queue),
         )
         .expect("the frame renders: a queue takes every upload and the camera is finite")
     });
-    e.after_submit();
     let (r2, g2, b2) = avg_line_color(&img);
     assert!(
         b2 > r2 + 30.0,

@@ -860,10 +860,10 @@ impl RunningState {
             });
 
         // 3. Render the map onto the drawable (decoded tiles apply inside
-        //    under the per-frame budget).
+        //    under the per-frame budget): drawn and handed over by the map,
+        //    before this encoder's UI work is submitted on top of it.
         let rendered = self.engine.render(
-            &mut encoder,
-            &frame.view,
+            &frame.texture.texture,
             &mut turbomap_core::upload::QueueUploader(&self.gpu.queue),
         );
         match rendered {
@@ -923,12 +923,9 @@ impl RunningState {
         let dump_size = frame.size;
         let dump_format = self.surface.format();
 
-        // 6. Submit, present, then let UI free retired textures. The
-        //    engine's GPU timestamp readback is armed here for next frame's
-        //    metrics.
+        // 6. Submit, present, then let UI free retired textures.
         self.frame_counter = self.frame_counter.wrapping_add(1);
         self.gpu.queue.submit([encoder.finish()]);
-        self.engine.after_submit();
         frame.present(&self.gpu.queue);
         if self.ui.present(pending) {
             self.scheduler.notice_egui_repaint();

@@ -94,15 +94,14 @@ fn flow_field_custom_layer_renders_deterministically() {
 
     // Pin the animation clock: the golden must not depend on wall time.
     engine.set_time_override(Some(120.0));
-    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
 
     // The custom layer is a named frame-graph node in the pass report.
     let labels: Vec<String> = engine
@@ -119,15 +118,14 @@ fn flow_field_custom_layer_renders_deterministically() {
 
     // Determinism under a pinned clock: an identical re-render is
     // byte-identical (the streak field is a pure function of world + time).
-    let again = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let again = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
     assert_eq!(
         image.as_raw(),
         again.as_raw(),
@@ -156,13 +154,12 @@ fn unknown_custom_kind_degrades_to_unsupported() {
     );
     // The frame still renders (the base layer alone) without panicking.
     engine.pump_tiles();
-    let _ = render_drawn(&gpu, 256, 256, &mut engine, |engine, enc, view| {
+    let _ = render_drawn(&gpu, 256, 256, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
 }

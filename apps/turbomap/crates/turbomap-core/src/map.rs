@@ -40,7 +40,6 @@ use crate::{
         cache::CacheStats,
         custom::{CustomFrameCtx, CustomLayer, CustomLayerInit, CustomPhase},
         frame::{RenderFrame, TerrainFrameInputs},
-        gpu_timestamps::GpuTimestamps,
         graph::{
             FrameGraph, FramePhase, PassDesc, PassMask, PassTiming, Res,
         },
@@ -610,31 +609,25 @@ impl LayerStack {
 /// The GPU rendering toolbox: the screen-space pipelines shared across all
 /// layers (text, icon, marker, sky), the frame's colour/depth attachments, the
 /// Frame-level render services shared by every subsystem: the MSAA
-/// attachments the single frame pass draws into, and the optional GPU
-/// timer. Everything content-shaped lives on a subsystem (slice D2) — this
-/// is the residue that is genuinely per-frame, not per-content.
+/// attachments Run's frame draws into, and Run's passes. Everything
+/// content-shaped lives on a subsystem (slice D2) — this is the residue that
+/// is genuinely per-frame, not per-content.
 struct Renderer {
-    /// Optional GPU-side frame timing — `Some` only when the device negotiated
-    /// `Features::TIMESTAMP_QUERY`.
-    gpu_timestamps: Option<GpuTimestamps>,
     /// The frame's MSAA colour + depth attachments, recreated together on
     /// resize. See [`FrameTargets`].
     targets: FrameTargets,
-    /// The frame's passes on Run (munch): its start, the colour cleared and the sky drawn on it, so far.
+    /// The frame's passes on Run (munch): every draw of the frame, and its resolve into the host's target.
     run: crate::render::run_passes::RunPasses,
 }
 
 impl Renderer {
     fn new(
-        device: &Arc<wgpu::Device>,
-        queue: &crate::upload::UploadQueue,
         timeline: &vermeer_gpu::Timeline,
         surface_format: wgpu::TextureFormat,
         initial_size: (u32, u32),
     ) -> Result<Self, MapError> {
         let account = timeline.memory().account("turbomap.frame", vermeer_gpu::Hold::Shown);
         Ok(Self {
-            gpu_timestamps: GpuTimestamps::new(device, queue),
             targets: FrameTargets::new(account, initial_size, surface_format),
             run: crate::render::run_passes::RunPasses::new(timeline, surface_format, crate::render::MSAA_SAMPLES)?,
         })
@@ -1341,12 +1334,9 @@ impl Map {
         initial_camera: Camera,
         options: MapOptions,
     ) -> Result<Self, MapError> {
-        let device = Arc::new(timeline.device().clone());
         let tiles = timeline.memory().account("turbomap.tiles", vermeer_gpu::Hold::Spare);
         let buffers = timeline.memory().account("turbomap.buffers", vermeer_gpu::Hold::Shown);
-        let renderer = Renderer::new(&device, &queue, &timeline, surface_format, initial_size)?;
-        // Every pipeline draws inside the one frame pass, whose MSAA colour
-        // target matches the surface format and resolves straight to it.
+        let renderer = Renderer::new(&timeline, surface_format, initial_size)?;
         // The shadow field's heights and the ambient-occlusion field: what drawing the relief takes.
         let fields = timeline.memory().account("turbomap.fields", vermeer_gpu::Hold::Shown);
         let shadow_map = ShadowMap::new(&fields, &queue);
@@ -3757,14 +3747,14 @@ impl Map {
         writes: &[Res::ColorMsaa],
     };
 
-    /// **Draw the frame into `target`, then hand every recorded upload to
-    /// `uploader`** — this frame's own uniforms and atlases first, then tile
-    /// data ingested since the last frame in what the uploader has left
-    /// ([`crate::upload::UploadQueue::flush`]). The host
-    /// submits `encoder` after this returns; a queue write takes effect at
-    /// that submit whenever it was issued, so this is the frame the
-    /// renderer drew when it wrote to a queue directly. See
-    /// [`crate::upload`] for why the host owns the queue.
+    /// **Draw the frame into `target`**, the host's texture of the surface's
+    /// size (its surface's, or one it reads back), seen as the map's surface
+    /// format: every recorded upload is handed to `uploader` first — this
+    /// frame's own uniforms and atlases, then tile data ingested since the
+    /// last frame in what the uploader has left
+    /// ([`crate::upload::UploadQueue::flush`]) — and the frame is then drawn
+    /// and submitted by Run, so it sees them. Nothing is left for the host to
+    /// submit. See [`crate::upload`] for why the host owns the queue.
     ///
     /// Tile data is drawn from the frame after it is handed over; what the
     /// host has no room for waits for a later frame (its ancestor is drawn
@@ -3775,11 +3765,10 @@ impl Map {
     /// dropped frame means, not the renderer.
     pub fn render(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        target: &wgpu::Texture,
         uploader: &mut dyn crate::upload::Uploader,
     ) -> Result<(), crate::error::RenderError> {
-        let start = self.record(encoder, target)?;
+        let start = self.record()?;
         // The frame is drawn with its essentials: they go first and must be
         // taken; tile data then has what is left.
         self.queue.flush(uploader)?;
@@ -3799,7 +3788,11 @@ impl Map {
             LayerEntry::Custom(c) => c.layer.draw(draw),
             _ => unreachable!("a custom ground draw names a custom layer"),
         };
-        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref(), ao, start.ground, &fields, &mut custom)?;
+        // The host's texture, lent to Run for this frame: what the frame is resolved into.
+        let target = vermeer_passes::run::Memory::texture_seen_as(self.buffers.adopt(target.clone(), 0), self.surface_format);
+        let encoded = Instant::now();
+        run.start(targets.color(), targets.depth(), &target, start.clear, start.sky.as_ref(), start.floor.as_ref(), ao, start.ground, &fields, &mut custom)?;
+        self.last_frame_metrics.phases.pass = encoded.elapsed();
         Ok(())
     }
 
@@ -3816,11 +3809,7 @@ impl Map {
         self.queue.undrawn_deferrable()
     }
 
-    fn record(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-    ) -> Result<RunStart, crate::error::RenderError> {
+    fn record(&mut self) -> Result<RunStart, crate::error::RenderError> {
         let started = Instant::now();
 
         // ---- Master finite gate -----------------------------------------
@@ -3858,10 +3847,6 @@ impl Map {
         // over after it is first drawn by the next.
         self.queue.recording();
 
-        if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-            ts.try_drain();
-            ts.begin(encoder);
-        }
         // The frame is a FRAME GRAPH (slice D1, architecture §III.3): every
         // piece of GPU work is a named pass with a phase and declared reads/
         // writes (see the `PASS_*` descriptors above). BeforeFrame passes run
@@ -4320,19 +4305,6 @@ impl Map {
             }
         }
         let clouds_time = clouds_started.elapsed();
-        let pass_started = Instant::now();
-        if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-            ts.scope_begin("frame-pass", encoder);
-        }
-        graph.resolve(encoder, self.renderer.targets.color_view(), target);
-        if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-            ts.scope_end(encoder);
-        }
-        let pass_time = pass_started.elapsed();
-
-        if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-            ts.end(encoder);
-        }
         // The frame's pass report: what ran (in order), what was skipped, and
         // each pass's CPU encode time. Debug builds validate the declared
         // data flow in `finish`.
@@ -4353,28 +4325,11 @@ impl Map {
             frame_dropped: false,
             phases: PhaseTimings {
                 prepare: prepare_time,
-                pass: pass_time,
+                // Run's frame is encoded after the record (`render`), and timed there.
+                pass: Duration::ZERO,
                 clouds: clouds_time,
                 shadow_assemble: shadow_assemble_time,
             },
-            gpu_time: self.renderer.gpu_timestamps.as_ref().and_then(|t| {
-                if t.last_duration_ns == 0 {
-                    None
-                } else {
-                    Some(Duration::from_nanos(t.last_duration_ns))
-                }
-            }),
-            gpu_passes: self
-                .renderer
-                .gpu_timestamps
-                .as_ref()
-                .map(|t| {
-                    t.last_scopes
-                        .iter()
-                        .map(|(name, ns)| (name.to_string(), Duration::from_nanos(*ns)))
-                        .collect()
-                })
-                .unwrap_or_default(),
             layer_count: self.basemap.layers.len(),
             marker_count: self.overlays.markers.len(),
             visible_layers,
@@ -4488,17 +4443,6 @@ impl Map {
         h
     }
 
-    /// Call this **after** `queue.submit(...)` of the frame's encoder.
-    /// Arms the async readback for the timestamps written in
-    /// `render()` so the *next* frame's `try_drain` can pick them up.
-    /// A no-op when GPU timestamps aren't supported on the device.
-    /// Safe to call every frame even if you don't care about GPU
-    /// timing — the negligible cost is two atomic-bool flips.
-    pub fn after_submit(&mut self) {
-        if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-            ts.kick_async();
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4531,8 +4475,10 @@ pub struct PhaseTimings {
     /// Phase A — CPU prep of every visible layer plus the text, icon and
     /// marker pipelines (uniform/instance uploads, batch building, layout).
     pub prepare: Duration,
-    /// Phase C — encoding the single frame render pass: sky, then each
-    /// layer's geometry, then icons, text and markers.
+    /// Phase C — encoding Run's frame and handing it over: sky, then each
+    /// layer's geometry, then icons, text, markers and clouds, then the
+    /// resolve. (A frame's GPU time is Run's, by program:
+    /// `vermeer_passes::run::pass_times`.)
     pub pass: Duration,
     /// The separate weather-cloud overlay pass. `Duration::ZERO` when clouds
     /// are disabled or absent.
@@ -4557,11 +4503,6 @@ pub struct FrameMetrics {
     pub frame_dropped: bool,
     /// Per-phase CPU breakdown of `cpu_time`. See [`PhaseTimings`].
     pub phases: PhaseTimings,
-    /// GPU wall time for the most recent COMPLETED frame's passes.
-    /// `None` when the device lacks `Features::TIMESTAMP_QUERY`, or
-    /// when no frame has finished yet (the readback arrives one
-    /// frame after submit). Stable between frames once populated.
-    pub gpu_time: Option<Duration>,
     pub layer_count: usize,
     pub marker_count: usize,
     /// Load this frame, for performance correlation: how many layers were
@@ -4576,11 +4517,6 @@ pub struct FrameMetrics {
     /// time. The always-on decomposition of `phases.pass` — "the frame got
     /// slow" resolves to *which pass* without attaching a profiler.
     pub passes: Vec<PassTiming>,
-    /// GPU wall time per encoder-level scope (`ao` / `frame-pass` /
-    /// `clouds`), one-frame delayed like `gpu_time` and empty without
-    /// `Features::TIMESTAMP_QUERY`. The GPU-side decomposition CPU encode
-    /// times can't see — a cheap-to-encode pass (clouds) can dominate here.
-    pub gpu_passes: Vec<(String, Duration)>,
     /// Tile-lifecycle histogram summed across every layer scene + terrain —
     /// desired/pending/resident/retained, pending split by tier. The trace's
     /// "is streaming healthy?" counters (plan slice A1). Zero on dropped
@@ -4822,13 +4758,8 @@ mod render_error_tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let mut enc = device.create_command_encoder(&Default::default());
         let err = map
-            .render(
-                &mut enc,
-                &target.create_view(&Default::default()),
-                &mut crate::upload::QueueUploader(&queue),
-            )
+            .render(&target, &mut crate::upload::QueueUploader(&queue))
             .expect_err("a NaN zoom drew a frame");
         assert!(
             matches!(

@@ -85,15 +85,14 @@ fn buildings_extrude_under_a_tilted_camera() {
     assert!(stats.vector_tiles >= 4, "tiles should load, got {stats:?}");
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
 
     // Roofs are the full colour; walls are directionally shaded, so both a
     // dark (shadowed, ~0.52) and a light (sunlit, ~0.82) band must appear —

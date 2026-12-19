@@ -92,7 +92,7 @@ pub fn render_to_image(
     gpu: &Gpu,
     width: u32,
     height: u32,
-    render: impl FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    render: impl FnMut(&wgpu::Texture),
 ) -> RgbaImage {
     render_to_image_as(gpu, TARGET_FORMAT, width, height, render)
 }
@@ -100,22 +100,21 @@ pub fn render_to_image(
 /// **Frames as a host renders them, until no tile waits, and the last one.** Tile data handed over during a frame is
 /// drawn from the next (`Map::render`), and a host keeps rendering while any waits
 /// (`Map::pending_tile_uploads`): an image of the first frame is of a map with its tiles not yet drawn. `render`
-/// encodes a frame of `host` into the target; `submitted` is told it was submitted (a map's `after_submit`) and
-/// answers how many tile uploads are still undrawn. A host that has not settled in a few frames is a fault, said.
+/// draws a frame of `host` into the target; `drawn` answers, after it, how many tile uploads are still undrawn. A host that has not settled in a few frames is a fault, said.
 pub fn render_drawn_as<T>(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     width: u32,
     height: u32,
     host: &mut T,
-    mut render: impl FnMut(&mut T, &mut wgpu::CommandEncoder, &wgpu::TextureView),
-    mut submitted: impl FnMut(&mut T) -> usize,
+    mut render: impl FnMut(&mut T, &wgpu::Texture),
+    mut drawn: impl FnMut(&mut T) -> usize,
 ) -> RgbaImage {
     const FRAMES: usize = 4;
     let mut waiting = 0;
     for _ in 0..FRAMES {
-        let image = render_to_image_as(gpu, format, width, height, |encoder, view| render(host, encoder, view));
-        waiting = submitted(host);
+        let image = render_to_image_as(gpu, format, width, height, |target| render(host, target));
+        waiting = drawn(host);
         if waiting == 0 {
             return image;
         }
@@ -129,10 +128,10 @@ pub fn render_drawn<T>(
     width: u32,
     height: u32,
     host: &mut T,
-    render: impl FnMut(&mut T, &mut wgpu::CommandEncoder, &wgpu::TextureView),
-    submitted: impl FnMut(&mut T) -> usize,
+    render: impl FnMut(&mut T, &wgpu::Texture),
+    drawn: impl FnMut(&mut T) -> usize,
 ) -> RgbaImage {
-    render_drawn_as(gpu, TARGET_FORMAT, width, height, host, render, submitted)
+    render_drawn_as(gpu, TARGET_FORMAT, width, height, host, render, drawn)
 }
 
 /// The target formats a renderer frame can be read back from, as an sRGB
@@ -144,7 +143,7 @@ pub fn render_to_image_as(
     format: wgpu::TextureFormat,
     width: u32,
     height: u32,
-    mut render: impl FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    mut render: impl FnMut(&wgpu::Texture),
 ) -> RgbaImage {
     let bytes_per_pixel: u32 = match format {
         wgpu::TextureFormat::Rgba8UnormSrgb => 4,
@@ -167,8 +166,6 @@ pub fn render_to_image_as(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let target_view = target.create_view(&Default::default());
-
     let unpadded_bpr = width * bytes_per_pixel;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_bpr = unpadded_bpr.div_ceil(align) * align;
@@ -179,9 +176,9 @@ pub fn render_to_image_as(
         mapped_at_creation: false,
     });
 
-    // Render + copy in one encoder so the readback is this exact frame.
+    // The frame is drawn and handed over by `render`; the copy goes after it, so it reads this frame.
+    render(&target);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    render(&mut encoder, &target_view);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &target,

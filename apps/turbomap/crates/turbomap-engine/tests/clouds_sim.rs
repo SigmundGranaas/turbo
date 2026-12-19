@@ -157,16 +157,16 @@ fn storm_sim_replays_deterministically_and_advances() {
     );
 
     engine.set_time_override(Some(112.0));
-    let img_a = render_drawn(&gpu, width, height, &mut engine, |engine, e, v| {
+    let img_a = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
-            .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+            .render(target, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
-    let img_a2 = render_drawn(&gpu, width, height, &mut engine, |engine, e, v| {
+    }, |engine| engine.map().pending_tile_uploads());
+    let img_a2 = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
-            .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+            .render(target, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
     assert_eq!(
         img_a.as_raw(),
         img_a2.as_raw(),
@@ -176,11 +176,11 @@ fn storm_sim_replays_deterministically_and_advances() {
     // Advance the pinned clock: drift + radar advection move the weather
     // with no host scrubbing.
     engine.set_time_override(Some(124.0));
-    let img_b = render_drawn(&gpu, width, height, &mut engine, |engine, e, v| {
+    let img_b = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
-            .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+            .render(target, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
     let moved = diff_fraction(&img_a, &img_b, 4);
     assert!(
         moved > 0.02,
@@ -212,17 +212,17 @@ fn cloud_contribution_follows_the_environment_sun() {
         engine.pump_tiles();
         ingest_storm(&mut engine);
         engine.set_time_override(Some(110.0));
-        let on = render_drawn(&gpu, width, height, &mut engine, |engine, e, v| {
+        let on = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
             engine
-                .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+                .render(target, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
                 .expect("the frame renders: a queue takes every upload and the camera is finite")
-        }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+        }, |engine| engine.map().pending_tile_uploads());
         engine.map_mut().set_pass_enabled("clouds", false);
-        let off = render_drawn(&gpu, width, height, &mut engine, |engine, e, v| {
+        let off = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
             engine
-                .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+                .render(target, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
                 .expect("the frame renders: a queue takes every upload and the camera is finite")
-        }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+        }, |engine| engine.map().pending_tile_uploads());
         (on, off)
     };
 

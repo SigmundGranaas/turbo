@@ -25,7 +25,7 @@ use ndk::native_window::NativeWindow;
 use raw_window_handle::{
     AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
-use turbomap_core::{Camera, LatLng as CoreLatLng, MapOptions, PendingTile, TileId};
+use turbomap_core::{Camera, LatLng as CoreLatLng, MapOptions, TileId};
 use turbomap_engine::{CameraState, HostDrivenResolver, MapEngine, TurbomapEngine};
 use turbomap_scene::{LatLng, Scene, ScreenPoint};
 
@@ -113,9 +113,6 @@ struct OnScreen {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     config: wgpu::SurfaceConfiguration,
-    /// The sRGB format frames are rendered into, through a view of the
-    /// surface's own (see `turbomap_core::surface_format`).
-    render_format: wgpu::TextureFormat,
     engine: TurbomapEngine,
     /// Last viewport bottom-inset applied (px). Mirrored here so the published
     /// snapshot can reconstruct the projection for wait-free, always-valid
@@ -249,7 +246,6 @@ fn build(
         device,
         queue,
         config,
-        render_format,
         engine,
         inset: 0.0,
         perf: FramePerf::default(),
@@ -278,16 +274,10 @@ impl OnScreen {
             }
             _ => return,
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.render_format),
-            ..Default::default()
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        // The surface's texture, drawn and handed over by the map, seen as the sRGB format it was made to be
+        // viewed as (the map's, `turbomap_core::surface_format`) so the engine's linear output is encoded on write.
         let rendered = self.engine.render(
-            &mut encoder,
-            &view,
+            &frame.texture,
             &mut turbomap_core::upload::QueueUploader(&self.queue),
         );
         match rendered {
@@ -315,9 +305,7 @@ impl OnScreen {
             Err(e @ turbomap_core::error::RenderError::Run { .. }) => panic!("turbomap: {e}"),
             Err(e @ turbomap_core::error::RenderError::Compiling) => panic!("turbomap: {e}, which only a browser is told (a native frame waits for its programs)")
         }
-        self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
-        self.engine.after_submit();
         // Reclaim deferred GPU resources. When the tile caches evict under
         // budget (every pan/zoom drops textures + bind groups), wgpu queues the
         // backing GPU memory for destruction and only frees it on a device
@@ -1253,7 +1241,7 @@ pub extern "system" fn Java_com_sigmundgranaas_turbo_expressive_core_turbomap_an
     _class: JClass,
     handle: jlong,
 ) -> jni::sys::jarray {
-    let cam = unsafe { with_surface(handle, |s| s.latest().cam.clone()) };
+    let cam = unsafe { with_surface(handle, |s| s.latest().cam) };
     match cam {
         Some(c) => double_array(
             &mut env,
@@ -1397,10 +1385,6 @@ pub extern "system" fn Java_com_sigmundgranaas_turbo_expressive_core_turbomap_an
         .unwrap_or(std::ptr::null_mut())
 }
 
-/// Tiles the engine is waiting on, as a JSON array
-/// `[{"kind":"raster","layer":"basemap","z":..,"x":..,"y":..}, ...]` — the host
-/// fetches each (it owns the URL templates + offline) and pushes bytes back.
-#[no_mangle]
 /// Grant `free_lanes` fetch lanes and drain every plan minted since the last
 /// call, as a JSON ARRAY of plan objects
 /// (`[{"start":[{"id","kind","layer","z","x","y"}],"cancel":[ids]}, …]`).

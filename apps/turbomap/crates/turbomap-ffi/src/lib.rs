@@ -421,17 +421,15 @@ impl TurboMap {
         let mut inner = self.lock();
         let (w, h) = (inner.width, inner.height);
         let Inner { engine, gpu, .. } = &mut *inner;
-        let rgba = offscreen::render_to_rgba(gpu, w, h, |enc, view| {
+        let rgba = offscreen::render_to_rgba(gpu, w, h, |target| {
             engine
                 .render(
-                    enc,
-                    view,
+                    target,
                     &mut turbomap_core::upload::QueueUploader(&gpu.queue),
                 )
                 .expect("the frame renders: a queue takes every upload and the camera is finite")
         })
         .map_err(FfiError::Render)?;
-        engine.after_submit();
         let mut png = Vec::new();
         {
             use image::ImageEncoder;

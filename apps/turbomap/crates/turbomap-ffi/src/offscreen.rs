@@ -72,13 +72,13 @@ pub fn headless() -> Option<GpuContext> {
     })
 }
 
-/// Render one frame via `record` into an offscreen target and read the
+/// Render one frame via `render` into an offscreen target and read the
 /// pixels back as tightly-packed RGBA8.
 pub fn render_to_rgba(
     gpu: &GpuContext,
     width: u32,
     height: u32,
-    mut record: impl FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    mut render: impl FnMut(&wgpu::Texture),
 ) -> Result<Vec<u8>, String> {
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("turbomap-ffi-target"),
@@ -94,8 +94,6 @@ pub fn render_to_rgba(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let view = target.create_view(&Default::default());
-
     let bytes_per_pixel = 4u32;
     let unpadded_bpr = width * bytes_per_pixel;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -107,8 +105,9 @@ pub fn render_to_rgba(
         mapped_at_creation: false,
     });
 
+    // The frame is drawn and handed over by `render`; the copy goes after it, so it reads this frame.
+    render(&target);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    record(&mut encoder, &view);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &target,

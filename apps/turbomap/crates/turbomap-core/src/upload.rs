@@ -237,8 +237,12 @@ impl UploadQueue {
             ready_below: 0,
             drawn_below: 0,
         };
+        // In a browser wgpu's handles (the logs' buffers and textures) are neither Send nor Sync; natively the same
+        // queue is shared across threads.
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let logs = Arc::new(Mutex::new(logs));
         Self {
-            logs: Arc::new(Mutex::new(logs)),
+            logs,
             timestamp_period,
         }
     }

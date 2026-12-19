@@ -17,8 +17,8 @@
 //!   which is the debug story for evaluating subsystems one by one.
 //! * **Every draw is Run's.** The ground, the overlays and the clouds are
 //!   draws of one Run frame (`run_passes`), declared here in the order the
-//!   map builds it (`FrameGraph::declare`); the graph's one wgpu pass
-//!   resolves Run's multisampled colour to the target (`FrameGraph::resolve`).
+//!   map builds it (`FrameGraph::declare`), and resolved by Run into the
+//!   host's target at the end of their one render pass.
 //!
 //! Scheduling: painter's order (sky → ground → overlays → clouds) is the
 //! order the map builds Run's frame in — semantic, not incidental. The reads/writes declarations are validated
@@ -45,12 +45,10 @@ pub enum Res {
     AoField,
     /// Per-frame shadow/lighting uniforms fed into the terrain config.
     ShadowUniforms,
-    /// The multisampled colour attachment of the frame pass.
+    /// The frame's multisampled colour, which Run's draws draw into.
     ColorMsaa,
-    /// The multisampled depth attachment of the frame pass.
+    /// The frame's multisampled depth.
     Depth,
-    /// The frame's resolved, single-sampled target (the surface).
-    FrameTarget,
 }
 
 impl Res {
@@ -150,10 +148,9 @@ struct Executed {
 
 /// Per-frame graph. Built fresh in `Map::render`; immediate passes
 /// ([`Self::run_now`]) execute as they're registered,
-/// the frame's draws are declared ([`Self::declare`]) as Run's frame is built
-/// (`run_passes`), and [`Self::resolve`] resolves Run's multisampled colour
-/// to the target. Declarative bookkeeping (timing, mask, validation) is
-/// identical for all.
+/// and the frame's draws are declared ([`Self::declare`]) as Run's frame is
+/// built (`run_passes`). Declarative bookkeeping (timing, mask, validation) is
+/// identical for both.
 pub(crate) struct FrameGraph {
     mask: PassMask,
     executed: Vec<Executed>,
@@ -228,32 +225,6 @@ impl FrameGraph {
         let r = f();
         self.record(desc, None, t0.elapsed(), false);
         Some(r)
-    }
-
-    /// **The frame's multisampled colour, drawn by Run, resolved to `target`**: a pass that draws nothing.
-    pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, colour: &wgpu::TextureView, target: &wgpu::TextureView) {
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("turbomap-frame-resolve"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: colour,
-                resolve_target: Some(target),
-                depth_slice: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        // The resolve produces the frame target — record it so composite
-        // passes' `FrameTarget` reads validate. Bookkeeping-only (no timing
-        // entry): the cost is inside the draws Run timed.
-        self.executed.push(Executed {
-            reads: &[],
-            writes: &[Res::FrameTarget],
-            label: "frame-pass-resolve".to_string(),
-            skipped: false,
-        });
     }
 
     /// Validate the executed frame's data flow: every non-persistent read

@@ -110,16 +110,17 @@ impl RunPasses {
         Ok(Self { programs, pool, format, shapes: HashMap::new(), frames: 0 })
     }
 
-    /// **The frame's start and its ground, run now**: `colour` (the multisampled target) cleared to `clear`, the sky
-    /// drawn on it when `sky` is given, the floor when `floor` is (which clears `depth`, the multisampled depth target,
-    /// and writes it), then `ground` in order, each over what is beneath, the relief on the depth. `ao`, when given, is
-    /// the bake of the ambient-occlusion field (its memory) from the shadow heights (theirs), drawn first. Submitted
-    /// before the frame pass the host submits after, which draws the overlays over it.
+    /// **The frame, run now**: `colour` (the multisampled target) cleared to `clear` with `depth` (the multisampled
+    /// depth target), the sky drawn on it when `sky` is given, the floor when `floor` is, then `ground` in order (the
+    /// ground, the overlays, the clouds), each over what is beneath, the relief on the depth; then resolved into
+    /// `into`, the host's texture. `ao`, when given, is the bake of the ambient-occlusion field (its memory) from the
+    /// shadow heights (theirs), drawn first. Every draw on the colour is one render pass, ended by the resolve.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         &mut self,
         colour: &Memory,
         depth: &Memory,
+        into: &Memory,
         clear: wgpu::Color,
         sky: Option<&SkyGlobals>,
         floor: Option<&FloorGlobals>,
@@ -157,8 +158,11 @@ impl RunPasses {
             frame.draw(FLOOR, colour, depth, vec![(0, Bind::Uniform(bytemuck::bytes_of(globals).to_vec()))], triangle()).map_err(RenderError::run)?;
         }
         draw_ground(&mut frame, self.format, &mut targets, ground, fields, custom)?;
-        wanted.push(targets.colour);
-        wanted.extend(targets.depth);
+        // Resolved into the host's target: the end of the last draws' render pass (Run folds a resolve that follows).
+        let into = frame.import(into.clone());
+        let resolved = frame.after(into).map_err(RenderError::run)?;
+        frame.resolve(targets.colour, resolved).map_err(RenderError::run)?;
+        wanted.push(resolved);
         self.run(frame, &wanted)
     }
 
@@ -191,19 +195,21 @@ impl RunPasses {
         }
         let (made, last) = self.shapes.get_mut(&shape).expect("made above");
         *last = self.frames;
+        // In a browser nothing may block the event loop that compiles the programs: a frame not taken is drawn later.
+        #[cfg(target_arch = "wasm32")]
+        return match made.run(&run.slots, &[], &run.counts, &run.values).map_err(RenderError::run)? {
+            Sent::Started(_) => Ok(()),
+            Sent::NotYet { .. } => Err(RenderError::Compiling),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         loop {
             match made.run(&run.slots, &[], &run.counts, &run.values).map_err(RenderError::run)? {
                 Sent::Started(_) => return Ok(()),
                 // The device holds its bound of unfinished submissions, or a program is still compiling: wait for it.
-                #[cfg(not(target_arch = "wasm32"))]
                 Sent::NotYet { after: Some(after) } => {
                     after.wait();
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 Sent::NotYet { after: None } => std::thread::yield_now(),
-                // In a browser nothing may block the event loop that compiles the programs: the frame is drawn later.
-                #[cfg(target_arch = "wasm32")]
-                Sent::NotYet { .. } => return Err(RenderError::Compiling),
             }
         }
     }

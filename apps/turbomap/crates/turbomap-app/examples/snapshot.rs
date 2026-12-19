@@ -323,7 +323,6 @@ fn main() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let target_view = target.create_view(&Default::default());
 
     let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue));
 
@@ -465,15 +464,11 @@ fn main() {
         }
     }
 
-    // Real frame: render + copy_texture_to_buffer in a single encoder
-    // so the readback captures *this* frame's pixels.
+    // Real frame: Run draws and hands it over; the copy goes after it, so
+    // the readback captures *this* frame's pixels.
+    map.render(&target, &mut turbomap_core::upload::QueueUploader(&queue))
+        .expect("the frame renders: a queue takes every upload and the camera is finite");
     let mut encoder = device.create_command_encoder(&Default::default());
-    map.render(
-        &mut encoder,
-        &target_view,
-        &mut turbomap_core::upload::QueueUploader(&queue),
-    )
-    .expect("the frame renders: a queue takes every upload and the camera is finite");
 
     let bytes_per_pixel = 4u32;
     let unpadded_bpr = WIDTH * bytes_per_pixel;
@@ -508,19 +503,12 @@ fn main() {
         },
     );
     queue.submit([encoder.finish()]);
-    map.after_submit();
 
-    // Metrics dump *after* the real frame so gpu_time reflects the
-    // warm-up frame (one-frame-delayed readback).
+    // Metrics dump *after* the real frame.
     let m = map.last_frame_metrics();
-    let gpu = m
-        .gpu_time
-        .map(|d| format!("{:.2}ms", d.as_secs_f64() * 1000.0))
-        .unwrap_or_else(|| "n/a".into());
     eprintln!(
-        "frame: cpu_time={:.2}ms gpu_time={} layers={} markers={}",
+        "frame: cpu_time={:.2}ms layers={} markers={}",
         m.cpu_time.as_secs_f64() * 1000.0,
-        gpu,
         m.layer_count,
         m.marker_count
     );

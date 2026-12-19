@@ -27,7 +27,6 @@ pub(crate) struct FrameTrace {
     pub prepare_ms: f64,
     pub pass_ms: f64,
     pub clouds_ms: f64,
-    pub gpu_ms: Option<f64>,
     pub ingest_ms: f64,
     pub render_ms: f64,
     // Tile-state histogram + draw load.
@@ -62,13 +61,9 @@ impl FrameTrace {
     /// (`tiles`/`bytes`/`budget`/`evictions`/`hits`/`misses` retained, with
     /// `tiles` mirroring `resident`) so existing host parsers keep working.
     pub fn to_json(self) -> String {
-        let gpu = self
-            .gpu_ms
-            .map(|g| format!("{g:.3}"))
-            .unwrap_or_else(|| "null".to_string());
         format!(
             "{{\"frame\":{},\"gap_ms\":{:.2},\"cpu_ms\":{:.3},\"prepare_ms\":{:.3},\
-             \"pass_ms\":{:.3},\"clouds_ms\":{:.3},\"gpu_ms\":{gpu},\"ingest_ms\":{:.3},\
+             \"pass_ms\":{:.3},\"clouds_ms\":{:.3},\"ingest_ms\":{:.3},\
              \"render_ms\":{:.3},\"visible_layers\":{},\"draw_calls\":{},\"tiles_drawn\":{},\
              \"resident\":{},\"tiles\":{},\"pending\":{},\"backlog\":{},\"ingested\":{},\
              \"desired\":{},\"retained\":{},\"pend_overview\":{},\"pend_visible\":{},\
@@ -95,7 +90,6 @@ pub(crate) fn frame_trace(engine: &TurbomapEngine, live: FrameTrace) -> FrameTra
         prepare_ms: ms(m.phases.prepare),
         pass_ms: ms(m.phases.pass),
         clouds_ms: ms(m.phases.clouds),
-        gpu_ms: m.gpu_time.map(ms),
         visible_layers: m.visible_layers,
         draw_calls: m.draw_calls,
         tiles_drawn: m.tiles_drawn,
@@ -157,8 +151,7 @@ mod tests {
 
     /// The trace serializes every documented field, keeps the legacy
     /// `stats_json` keys (with `tiles` mirroring `resident`) for host-parser
-    /// back-compat, and renders a missing GPU timestamp as JSON `null` — not a
-    /// bogus number. This is the Slice-1 schema gate: harness CSV + device trace
+    /// back-compat. This is the Slice-1 schema gate: harness CSV + device trace
     /// both depend on these exact keys.
     #[test]
     fn frame_trace_json_has_all_fields_and_legacy_keys() {
@@ -169,7 +162,6 @@ mod tests {
             prepare_ms: 3.3,
             pass_ms: 0.2,
             clouds_ms: 0.0,
-            gpu_ms: None,
             ingest_ms: 6.0,
             render_ms: 4.9,
             visible_layers: 2,
@@ -203,7 +195,6 @@ mod tests {
             "\"backlog\":12",
             "\"ingested\":5",
             "\"frame_dropped\":false",
-            "\"gpu_ms\":null",
             // lifecycle histogram (A1): engine want-list + eviction candidates.
             "\"desired\":471",
             "\"retained\":41",
@@ -221,15 +212,6 @@ mod tests {
         ] {
             assert!(j.contains(key), "trace JSON missing {key}: {j}");
         }
-    }
-
-    #[test]
-    fn frame_trace_json_renders_gpu_time_when_present() {
-        let t = FrameTrace {
-            gpu_ms: Some(0.875),
-            ..FrameTrace::default()
-        };
-        assert!(t.to_json().contains("\"gpu_ms\":0.875"), "{}", t.to_json());
     }
 
     #[test]

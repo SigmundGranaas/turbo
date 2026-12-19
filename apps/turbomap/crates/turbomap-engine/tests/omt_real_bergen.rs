@@ -85,16 +85,14 @@ fn real_bergen_renders_like_a_basemap() {
     );
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_to_image(&gpu, width, height, |target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
     });
-    engine.after_submit();
 
     let near =
         |p: &image::Rgba<u8>, rgb: [u8; 3], tol: u8| (0..3).all(|i| p.0[i].abs_diff(rgb[i]) <= tol);

@@ -259,16 +259,14 @@ fn main() {
     let delta = engine.apply(scene.clone());
     let drain = engine.pump_tiles();
 
-    let image = render_to_image(&gpu, args.width, args.height, |enc, view| {
+    let image = render_to_image(&gpu, args.width, args.height, |target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
     });
-    engine.after_submit();
     image.save(&args.png).expect("write png");
 
     // Per-layer render metrics + cache stats.
@@ -347,7 +345,6 @@ fn main() {
         "render": {
             "adapter": gpu.adapter_name,
             "cpu_ms": metrics.cpu_time.as_secs_f64() * 1000.0,
-            "gpu_ms": metrics.gpu_time.map(|d| d.as_secs_f64() * 1000.0),
             "layer_count": metrics.layer_count,
             "marker_count": metrics.marker_count,
             "layers": layer_metrics,

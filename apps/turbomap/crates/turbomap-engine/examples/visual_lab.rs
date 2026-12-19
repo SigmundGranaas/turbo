@@ -136,16 +136,14 @@ fn render_scene(args: &Args, scene: Scene, resolver: Box<dyn SourceResolver>) ->
     .expect("engine");
     engine.apply(scene);
     engine.pump_tiles();
-    let img = render_to_image(&gpu, args.width, args.height, |enc, view| {
+    let img = render_to_image(&gpu, args.width, args.height, |target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
     });
-    engine.after_submit();
     img
 }
 

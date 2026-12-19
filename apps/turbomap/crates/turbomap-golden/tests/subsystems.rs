@@ -178,15 +178,8 @@ fn declared_passes_match_the_frame_graph_report() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    let view = target.create_view(&Default::default());
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    map.render(
-        &mut encoder,
-        &view,
-        &mut turbomap_core::upload::QueueUploader(&gpu.queue),
-    )
-    .expect("the frame renders: a queue takes every upload and the camera is finite");
-    gpu.queue.submit([encoder.finish()]);
+    map.render(&target, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+        .expect("the frame renders: a queue takes every upload and the camera is finite");
 
     // Every pass label in the frame report must be claimed by exactly one
     // subsystem (bare pass kind; `layer:<id>` labels match their kind).

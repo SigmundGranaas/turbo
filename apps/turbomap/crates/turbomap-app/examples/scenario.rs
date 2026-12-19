@@ -641,15 +641,11 @@ fn render_capture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     target: &wgpu::Texture,
-    target_view: &wgpu::TextureView,
 ) -> RgbaImage {
+    map.render(target, &mut turbomap_core::upload::QueueUploader(queue))
+        .expect("the frame renders: a queue takes every upload and the camera is finite");
+    // The copy goes after the frame Run handed over, so it reads this frame.
     let mut encoder = device.create_command_encoder(&Default::default());
-    map.render(
-        &mut encoder,
-        target_view,
-        &mut turbomap_core::upload::QueueUploader(queue),
-    )
-    .expect("the frame renders: a queue takes every upload and the camera is finite");
     let bpp = 4u32;
     let unpadded = WIDTH * bpp;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -682,7 +678,6 @@ fn render_capture(
         },
     );
     queue.submit([encoder.finish()]);
-    map.after_submit();
 
     let slice = readback.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -715,10 +710,9 @@ fn render_to_png(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     target: &wgpu::Texture,
-    target_view: &wgpu::TextureView,
     path: &str,
 ) {
-    let img = render_capture(map, device, queue, target, target_view);
+    let img = render_capture(map, device, queue, target);
     std::fs::write(path, encode_png(&img)).expect("write png");
 }
 
@@ -827,7 +821,6 @@ fn main() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let target_view = target.create_view(&Default::default());
 
     let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue));
 
@@ -1020,9 +1013,9 @@ fn main() {
         // Settle the progressive AO bake + shadow assembly so every
         // isolation render differs only by its masked pass.
         for _ in 0..8 {
-            let _ = render_capture(&mut map, &device, &queue, &target, &target_view);
+            let _ = render_capture(&mut map, &device, &queue, &target);
         }
-        let full = render_capture(&mut map, &device, &queue, &target, &target_view);
+        let full = render_capture(&mut map, &device, &queue, &target);
         std::fs::write(format!("{}/iso-full.png", cli.out_dir), encode_png(&full))
             .expect("write png");
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
@@ -1036,7 +1029,7 @@ fn main() {
         eprintln!("  ── pass isolation ({} passes) ──", passes.len());
         for (label, cpu_ms) in passes {
             map.set_pass_enabled(&label, false);
-            let img = render_capture(&mut map, &device, &queue, &target, &target_view);
+            let img = render_capture(&mut map, &device, &queue, &target);
             map.set_pass_enabled(&label, true);
             let fname = format!("{}/iso-minus-{}.png", cli.out_dir, label.replace(':', "-"));
             std::fs::write(&fname, encode_png(&img)).expect("write png");
@@ -1074,7 +1067,7 @@ fn main() {
             // Drag the content downward (reveal further toward the horizon).
             map.pan_by_pixels(0.0, 200.0);
             drain_tiles(&mut map, &basemap, &dem, &vector);
-            let img = render_capture(&mut map, &device, &queue, &target, &target_view);
+            let img = render_capture(&mut map, &device, &queue, &target);
             std::fs::write(format!("{}/pan-{i:02}.png", cli.out_dir), encode_png(&img))
                 .expect("write png");
             let grey = grey_fraction(&img);
@@ -1111,7 +1104,7 @@ fn main() {
             requested += 5.0;
             map.pitch_around(5.0, focus);
             drain_tiles(&mut map, &basemap, &dem, &vector);
-            let img = render_capture(&mut map, &device, &queue, &target, &target_view);
+            let img = render_capture(&mut map, &device, &queue, &target);
             std::fs::write(
                 format!("{}/orbit-{i:02}.png", cli.out_dir),
                 encode_png(&img),
@@ -1170,7 +1163,7 @@ fn main() {
             map.set_camera(cam);
             drain_tiles(&mut map, &basemap, &dem, &vector);
             // Render once so any per-frame terrain state is current.
-            let _ = render_capture(&mut map, &device, &queue, &target, &target_view);
+            let _ = render_capture(&mut map, &device, &queue, &target);
             probe(&mut map, label);
         }
         eprintln!("RAYCAST PROBE done");
@@ -1241,7 +1234,7 @@ fn main() {
                     .with_bearing(cli.bearing),
             );
             drain_tiles(&mut map, &basemap, &dem, &vector);
-            let img = render_capture(&mut map, &device, &queue, &target, &target_view);
+            let img = render_capture(&mut map, &device, &queue, &target);
             std::fs::write(
                 format!("{}/probe-pitch-{pitch:02.0}.png", cli.out_dir),
                 encode_png(&img),
@@ -1298,7 +1291,7 @@ fn main() {
             drain_tiles(&mut map, &basemap, &dem, &vector);
         }
         map.set_camera(Camera::new(cli.center, cli.zoom));
-        let _ = render_capture(&mut map, &device, &queue, &target, &target_view);
+        let _ = render_capture(&mut map, &device, &queue, &target);
 
         let (cx, cy) = (WIDTH as f64 * 0.5, HEIGHT as f64 * 0.5);
         let start = std::time::Instant::now();
@@ -1420,7 +1413,7 @@ fn main() {
                 // Readback periodically: catches a GPU-side NaN / all-black
                 // frame (driver corruption) the camera check can't see.
                 if i % 200 == 0 {
-                    let img = render_capture(&mut map, &device, &queue, &target, &target_view);
+                    let img = render_capture(&mut map, &device, &queue, &target);
                     let mut nonblack = 0u64;
                     for px in img.pixels() {
                         if px.0[0] as u32 + px.0[1] as u32 + px.0[2] as u32 > 24 {
@@ -1434,19 +1427,10 @@ fn main() {
                         frac * 100.0
                     );
                 } else {
-                    // Full render + submit (no readback) — exercises the GPU
-                    // path without the readback stall on every frame.
-                    let mut enc = device.create_command_encoder(&Default::default());
-                    map.render(
-                        &mut enc,
-                        &target_view,
-                        &mut turbomap_core::upload::QueueUploader(&queue),
-                    )
-                    .expect(
-                        "the frame renders: a queue takes every upload and the camera is finite",
-                    );
-                    queue.submit([enc.finish()]);
-                    map.after_submit();
+                    // Full render (no readback) — exercises the GPU path
+                    // without the readback stall on every frame.
+                    map.render(&target, &mut turbomap_core::upload::QueueUploader(&queue))
+                        .expect("the frame renders: a queue takes every upload and the camera is finite");
                     let _ = device.poll(wgpu::PollType::Poll);
                 }
                 t0.elapsed().as_secs_f64() * 1000.0
@@ -1550,26 +1534,14 @@ fn main() {
             ] {
                 let _ = map.hit_test(p, 16.0);
             }
-            render_to_png(&mut map, &device, &queue, &target, &target_view, &path);
+            render_to_png(&mut map, &device, &queue, &target, &path);
         }));
         match result {
             Ok(()) => {
                 let m = map.last_frame_metrics().clone();
                 let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
-                let mut gpu = m
-                    .gpu_time
-                    .map(|g| format!(" gpu={:.2}ms", ms(g)))
-                    .unwrap_or_default();
-                if !m.gpu_passes.is_empty() {
-                    let scopes: Vec<String> = m
-                        .gpu_passes
-                        .iter()
-                        .map(|(n, d)| format!("{n}={:.2}", ms(*d)))
-                        .collect();
-                    gpu.push_str(&format!(" [{}]", scopes.join(" ")));
-                }
                 eprintln!(
-                    "  {i:>3} {:<14} {:>5.0} | {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} | {:>4} {:>4} {:>6}{}",
+                    "  {i:>3} {:<14} {:>5.0} | {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>7.2} | {:>4} {:>4} {:>6}",
                     step.label,
                     map.camera().pitch_deg,
                     ms(m.cpu_time),
@@ -1580,7 +1552,6 @@ fn main() {
                     m.visible_layers,
                     m.draw_calls,
                     m.tiles_drawn,
-                    gpu,
                 );
                 profiles.push((step.label.clone(), map.camera().pitch_deg, m));
             }
@@ -1603,7 +1574,7 @@ fn main() {
     {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
         let mut csv = String::from(
-            "idx,label,pitch,cpu_ms,prepare_ms,pass_ms,clouds_ms,shadow_ms,gpu_ms,visible_layers,draw_calls,tiles_drawn,resident,desired,retained,pend_overview,pend_visible,pend_prefetch,bytes,evictions,hits,misses,frame_dropped\n",
+            "idx,label,pitch,cpu_ms,prepare_ms,pass_ms,clouds_ms,shadow_ms,visible_layers,draw_calls,tiles_drawn,resident,desired,retained,pend_overview,pend_visible,pend_prefetch,bytes,evictions,hits,misses,frame_dropped\n",
         );
         for (i, (label, pitch, m)) in profiles.iter().enumerate() {
             let resident: usize = m.layers.iter().map(|l| l.cache.entries).sum();
@@ -1611,13 +1582,9 @@ fn main() {
             let evictions: u64 = m.layers.iter().map(|l| l.cache.evictions).sum();
             let hits: u64 = m.layers.iter().map(|l| l.cache.hits).sum();
             let misses: u64 = m.layers.iter().map(|l| l.cache.misses).sum();
-            let gpu = m
-                .gpu_time
-                .map(|g| format!("{:.3}", ms(g)))
-                .unwrap_or_default();
             let t = m.tiles;
             csv.push_str(&format!(
-                "{i},{label},{pitch:.0},{:.3},{:.3},{:.3},{:.3},{:.3},{gpu},{},{},{},{resident},{},{},{},{},{},{bytes},{evictions},{hits},{misses},{}\n",
+                "{i},{label},{pitch:.0},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{resident},{},{},{},{},{},{bytes},{evictions},{hits},{misses},{}\n",
                 ms(m.cpu_time), ms(m.phases.prepare), ms(m.phases.pass), ms(m.phases.clouds),
                 ms(m.phases.shadow_assemble),
                 m.visible_layers, m.draw_calls, m.tiles_drawn,
@@ -1696,16 +1663,16 @@ fn main() {
         // (The very first field is synchronous, but the sweep above already
         // committed one, so this camera change is a replacement.)
         for _ in 0..6 {
-            let _ = render_capture(&mut map, &device, &queue, &target, &target_view);
+            let _ = render_capture(&mut map, &device, &queue, &target);
         }
 
         map.set_terrain_shadows(0.0);
-        let off = render_capture(&mut map, &device, &queue, &target, &target_view);
+        let off = render_capture(&mut map, &device, &queue, &target);
         std::fs::write(format!("{}/shadow-off.png", cli.out_dir), encode_png(&off))
             .expect("write png");
 
         map.set_terrain_shadows(0.85);
-        let on = render_capture(&mut map, &device, &queue, &target, &target_view);
+        let on = render_capture(&mut map, &device, &queue, &target);
         std::fs::write(format!("{}/shadow-on.png", cli.out_dir), encode_png(&on))
             .expect("write png");
 
@@ -1775,7 +1742,7 @@ fn main() {
             // set current as the camera moves without dominating the timing.
             drain_tiles(&mut map, &basemap, &dem, &vector);
             let path = format!("{}/nav-{nav_idx:03}.png", cli.out_dir);
-            render_to_png(&mut map, &device, &queue, &target, &target_view, &path);
+            render_to_png(&mut map, &device, &queue, &target, &path);
             let m = map.last_frame_metrics().clone();
             profiles.push((format!("nav-{nav_idx}"), map.camera().pitch_deg, m.clone()));
             if nav_idx.is_multiple_of(12) {

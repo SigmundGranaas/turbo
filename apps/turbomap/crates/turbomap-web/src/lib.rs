@@ -48,8 +48,6 @@ pub struct TurboMap {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     config: wgpu::SurfaceConfiguration,
-    /// sRGB view format the engine renders to (surface itself may be non-sRGB).
-    render_format: wgpu::TextureFormat,
     engine: TurbomapEngine,
     width: u32,
     height: u32,
@@ -111,8 +109,9 @@ impl TurboMap {
             })
             .await
             .map_err(|e| js_err(format!("request_device failed: {e}")))?;
-        let device = Arc::new(device);
-        let queue = Arc::new(queue);
+        // A browser's wgpu handles are neither Send nor Sync; the engine shares them as natively it does across threads.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let (device, queue) = (Arc::new(device), Arc::new(queue));
 
         let caps = surface.get_capabilities(&adapter);
         // The renderer blends in linear and relies on an **sRGB target** to
@@ -171,7 +170,6 @@ impl TurboMap {
             surface,
             device,
             queue,
-            render_format,
             engine,
             width: config.width,
             height: config.height,
@@ -264,18 +262,10 @@ impl TurboMap {
             }
             _ => return,
         };
-        // Render through an sRGB view so the engine's linear output is
-        // gamma-encoded on write (the surface itself may be non-sRGB on web).
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.render_format),
-            ..Default::default()
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        // The surface's texture, drawn and handed over by the map, seen as the sRGB format it was made to be
+        // viewed as (the map's, `turbomap_core::surface_format`) so the engine's linear output is encoded on write.
         let rendered = self.engine.render(
-            &mut encoder,
-            &view,
+            &frame.texture,
             &mut turbomap_core::upload::QueueUploader(&self.queue),
         );
         match rendered {
@@ -307,9 +297,7 @@ impl TurboMap {
                 return;
             }
         }
-        self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
-        self.engine.after_submit();
     }
 
     /// True while a camera animation or tile fade-in is running — keep drawing

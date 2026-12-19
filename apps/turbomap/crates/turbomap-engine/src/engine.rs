@@ -840,23 +840,17 @@ impl TurbomapEngine {
         }
     }
 
-    /// Record one frame into the host's encoder + target view, then hand
-    /// every recorded upload to `uploader` (`turbomap_core::upload`); the
-    /// host submits `encoder` after.
+    /// Draw one frame into `target`, the host's texture (its surface's, or one it reads back): every recorded upload
+    /// is handed to `uploader` (`turbomap_core::upload`) first, and the frame is submitted by the map. Nothing is left
+    /// for the host to submit.
     pub fn render(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        target: &wgpu::Texture,
         uploader: &mut dyn turbomap_core::upload::Uploader,
     ) -> Result<(), turbomap_core::error::RenderError> {
         self.pump_decoded();
         self.update_dynamic_paint();
-        self.map.render(encoder, target, uploader)
-    }
-
-    /// Finalize per-frame bookkeeping after the queue submit.
-    pub fn after_submit(&mut self) {
-        self.map.after_submit();
+        self.map.render(target, uploader)
     }
 
     /// True while a camera animation, a tile fade-in, or a decode backlog

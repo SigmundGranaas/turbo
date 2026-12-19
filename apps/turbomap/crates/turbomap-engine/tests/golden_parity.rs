@@ -89,15 +89,14 @@ fn scene_path_matches_imperative_hillshade_reference() {
         "expected raster + terrain tiles to drain, got {stats:?}"
     );
 
-    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
 
     // Same tolerance as the imperative hillshade golden.
     assert_golden(

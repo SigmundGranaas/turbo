@@ -146,12 +146,11 @@ pub fn replay_as(trace: &Trace, gpu: &Gpu, format: wgpu::TextureFormat) -> RgbaI
         trace.width,
         trace.height,
         &mut map,
-        |map, enc, view| {
-            map.render(enc, view, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+        |map, target| {
+            map.render(target, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
                 .expect("the frame renders: a queue takes every upload and the camera is finite")
         },
         |map| {
-            map.after_submit();
             map.pending_tile_uploads()
         },
     )
@@ -266,11 +265,10 @@ pub fn replay_with_budget(
     drain_pending(&mut map, &raster_sources, terrain_source.as_ref());
     let mut first = None;
     for frame in 1..=max_frames {
-        let image = render_to_image(gpu, trace.width, trace.height, |enc, view| {
-            map.render(enc, view, &mut BudgetUploader::new(&gpu.queue, budget))
+        let image = render_to_image(gpu, trace.width, trace.height, |target| {
+            map.render(target, &mut BudgetUploader::new(&gpu.queue, budget))
                 .expect("the frame's essential uploads fit the budget")
         });
-        map.after_submit();
         let first_frame = first.get_or_insert_with(|| image.clone()).clone();
         if map.pending_tile_uploads() == 0 {
             return BudgetedReplay {

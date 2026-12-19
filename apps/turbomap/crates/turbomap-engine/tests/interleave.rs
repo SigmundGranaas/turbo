@@ -153,15 +153,14 @@ fn ir_order_is_the_composited_order_across_kinds() {
         "the marker store answers hits regardless of compositing order"
     );
 
-    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, target| {
         engine
             .render(
-                enc,
-                view,
+                target,
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
+    }, |engine| engine.map().pending_tile_uploads());
 
     // Pixel assertions BEFORE the golden so a compositing regression names
     // the violated ordering directly. Project the geo anchors instead of
