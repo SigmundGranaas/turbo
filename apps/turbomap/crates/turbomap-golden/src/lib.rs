@@ -23,7 +23,7 @@ pub mod sources;
 pub mod trace;
 
 pub use golden::{assert_golden, GoldenConfig};
-pub use gpu::{headless, render_to_image, render_to_image_as, Gpu, TARGET_FORMAT};
+pub use gpu::{headless, render_drawn, render_drawn_as, render_to_image, render_to_image_as, Gpu, TARGET_FORMAT};
 pub use trace::{
     replay, replay_as, replay_with_budget, BudgetUploader, BudgetedReplay, CameraSpec, LayerSpec,
     SourceSpec, Trace,

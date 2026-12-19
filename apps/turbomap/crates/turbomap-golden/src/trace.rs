@@ -137,17 +137,21 @@ pub fn replay_as(trace: &Trace, gpu: &Gpu, format: wgpu::TextureFormat) -> RgbaI
     }
 
     drain_pending(&mut map, &raster_sources, terrain_source.as_ref());
-    let image =
-        crate::gpu::render_to_image_as(gpu, format, trace.width, trace.height, |enc, view| {
-            map.render(
-                enc,
-                view,
-                &mut turbomap_core::upload::QueueUploader(&gpu.queue),
-            )
-            .expect("the frame renders: a queue takes every upload and the camera is finite")
-        });
-    map.after_submit();
-    image
+    crate::gpu::render_drawn_as(
+        gpu,
+        format,
+        trace.width,
+        trace.height,
+        &mut map,
+        |map, enc, view| {
+            map.render(enc, view, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
+                .expect("the frame renders: a queue takes every upload and the camera is finite")
+        },
+        |map| {
+            map.after_submit();
+            map.pending_tile_uploads()
+        },
+    )
 }
 
 /// An uploader with a byte budget per frame, over a queue — what an

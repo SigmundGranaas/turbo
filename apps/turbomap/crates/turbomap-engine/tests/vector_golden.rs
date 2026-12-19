@@ -8,7 +8,7 @@ mod common;
 use common::SyntheticResolver;
 use turbomap_core::MapOptions;
 use turbomap_engine::{CameraState, LatLng, MapEngine, TurbomapEngine};
-use turbomap_golden::{assert_golden, headless, render_to_image, GoldenConfig, TARGET_FORMAT};
+use turbomap_golden::{assert_golden, headless, render_drawn, GoldenConfig, TARGET_FORMAT};
 use turbomap_scene::{
     Color, Filter, FilterValue, Layer, MatchCase, Paint, Scene, SourceDef, SymbolPlacement,
     TextAnchor,
@@ -128,7 +128,7 @@ fn full_overlay_set_renders_as(format: wgpu::TextureFormat) {
     // Three measure points → three markers.
     assert_eq!(engine.map().markers().len(), 3, "expected 3 circle markers");
 
-    let image = turbomap_golden::render_to_image_as(&gpu, format, width, height, |enc, view| {
+    let image = turbomap_golden::render_drawn_as(&gpu, format, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -136,8 +136,7 @@ fn full_overlay_set_renders_as(format: wgpu::TextureFormat) {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     assert_golden(
         "overlays-bergen",
@@ -233,12 +232,11 @@ fn line_width_is_pixel_constant_across_zoom() {
 
     engine.apply(scene);
     engine.pump_tiles();
-    let img0 = render_to_image(&gpu, w, h, |e, v| {
+    let img0 = render_drawn(&gpu, w, h, &mut engine, |engine, e, v| {
         engine
             .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
     let t0 = thickness(&img0);
 
     // Zoom in 0.6 — same tile level (floor == 9), so no re-fetch.
@@ -248,12 +246,11 @@ fn line_width_is_pixel_constant_across_zoom() {
         drained.vector_tiles, 0,
         "zoom within a level must not re-tessellate"
     );
-    let img1 = render_to_image(&gpu, w, h, |e, v| {
+    let img1 = render_drawn(&gpu, w, h, &mut engine, |engine, e, v| {
         engine
             .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
     let t1 = thickness(&img1);
 
     assert!(t0 >= 6, "line should be ~8px thick, got {t0}");
@@ -334,7 +331,7 @@ fn msaa_smooths_polygon_fill_edges() {
 
     engine.apply(scene);
     engine.pump_tiles();
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -342,8 +339,7 @@ fn msaa_smooths_polygon_fill_edges() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     // Edge pixels: red channel strictly between the fill (40) and the base
     // (~lighter) — i.e. partially covered samples the resolve blended.
@@ -437,12 +433,11 @@ fn dashed_line_renders_with_gaps() {
 
     engine.apply(scene);
     engine.pump_tiles();
-    let image = render_to_image(&gpu, w, h, |e, v| {
+    let image = render_drawn(&gpu, w, h, &mut engine, |engine, e, v| {
         engine
             .render(e, v, &mut turbomap_core::upload::QueueUploader(&gpu.queue))
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     // Find the line's row (most red pixels), then count red runs along it.
     let is_red = |p: &image::Rgba<u8>| p.0[0] > 150 && p.0[1] < 100 && p.0[2] < 110;
@@ -575,7 +570,7 @@ fn label_importance_ranking_wins_collisions() {
 
     engine.apply(scene);
     engine.pump_tiles();
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -583,8 +578,7 @@ fn label_importance_ranking_wins_collisions() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     let dark = image
         .pixels()
@@ -712,7 +706,7 @@ fn data_driven_match_width_builds_road_hierarchy() {
 
     engine.apply(scene);
     engine.pump_tiles();
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -720,8 +714,7 @@ fn data_driven_match_width_builds_road_hierarchy() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     // Scan the centre column top-to-bottom; the three horizontal lines are
     // three runs of road pixels. Their vertical thickness is the rendered
@@ -879,7 +872,7 @@ fn symbol_halo_keeps_labels_readable_over_busy_lines_as(format: wgpu::TextureFor
     engine.apply(scene);
     engine.pump_tiles();
 
-    let image = turbomap_golden::render_to_image_as(&gpu, format, width, height, |enc, view| {
+    let image = turbomap_golden::render_drawn_as(&gpu, format, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -887,8 +880,7 @@ fn symbol_halo_keeps_labels_readable_over_busy_lines_as(format: wgpu::TextureFor
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     // The halo paints white pixels that are NOT the line colour and NOT the
     // dark ink — proof the outline is actually there around the glyphs.
@@ -1003,7 +995,7 @@ fn cjk_labels_render_via_fallback_font() {
 
     engine.apply(scene);
     engine.pump_tiles();
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1011,8 +1003,7 @@ fn cjk_labels_render_via_fallback_font() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     let dark = image
         .pixels()
@@ -1119,7 +1110,7 @@ fn complex_scripts_render_with_shaping_and_bidi() {
 
     engine.apply(scene);
     engine.pump_tiles();
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1127,8 +1118,7 @@ fn complex_scripts_render_with_shaping_and_bidi() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     let dark = image
         .pixels()
@@ -1245,7 +1235,7 @@ fn road_name_follows_the_centerline() {
     engine.pump_tiles();
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1253,8 +1243,7 @@ fn road_name_follows_the_centerline() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     // Dark label ink — collect its bounding box.
     let mut min_x = width;
@@ -1414,7 +1403,7 @@ fn icons_and_route_shields_render() {
     engine.pump_tiles();
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1422,8 +1411,7 @@ fn icons_and_route_shields_render() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     let near =
         |p: &image::Rgba<u8>, rgb: [u8; 3], tol: u8| (0..3).all(|i| p.0[i].abs_diff(rgb[i]) <= tol);
@@ -1549,7 +1537,7 @@ fn symbol_labels_render_over_raster() {
     );
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1557,8 +1545,7 @@ fn symbol_labels_render_over_raster() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     assert_golden(
         "symbol-labels-bergen",
@@ -1656,7 +1643,7 @@ fn data_driven_match_colour_styles_lines_by_property() {
     assert!(stats.vector_tiles > 0, "expected way tiles, got {stats:?}");
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1664,8 +1651,7 @@ fn data_driven_match_colour_styles_lines_by_property() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     assert_golden(
         "datadriven-lines-bergen",
@@ -1745,7 +1731,7 @@ fn geojson_fill_renders_over_raster() {
     assert!(stats.vector_tiles > 0, "expected fill tiles, got {stats:?}");
     assert!(engine.unsupported_layers().is_empty());
 
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1753,8 +1739,7 @@ fn geojson_fill_renders_over_raster() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     assert_golden(
         "fill-bergen",
@@ -1807,7 +1792,7 @@ fn geojson_line_renders_over_raster() {
         engine.unsupported_layers()
     );
 
-    let image = render_to_image(&gpu, width, height, |enc, view| {
+    let image = render_drawn(&gpu, width, height, &mut engine, |engine, enc, view| {
         engine
             .render(
                 enc,
@@ -1815,8 +1800,7 @@ fn geojson_line_renders_over_raster() {
                 &mut turbomap_core::upload::QueueUploader(&gpu.queue),
             )
             .expect("the frame renders: a queue takes every upload and the camera is finite")
-    });
-    engine.after_submit();
+    }, |engine| { engine.after_submit(); engine.map().pending_tile_uploads() });
 
     assert_golden(
         "geojson-line-bergen",

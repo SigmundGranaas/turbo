@@ -93,6 +93,44 @@ pub fn render_to_image(
     render_to_image_as(gpu, TARGET_FORMAT, width, height, render)
 }
 
+/// **Frames as a host renders them, until no tile waits, and the last one.** Tile data handed over during a frame is
+/// drawn from the next (`Map::render`), and a host keeps rendering while any waits
+/// (`Map::pending_tile_uploads`): an image of the first frame is of a map with its tiles not yet drawn. `render`
+/// encodes a frame of `host` into the target; `submitted` is told it was submitted (a map's `after_submit`) and
+/// answers how many tile uploads are still undrawn. A host that has not settled in a few frames is a fault, said.
+pub fn render_drawn_as<T>(
+    gpu: &Gpu,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    host: &mut T,
+    mut render: impl FnMut(&mut T, &mut wgpu::CommandEncoder, &wgpu::TextureView),
+    mut submitted: impl FnMut(&mut T) -> usize,
+) -> RgbaImage {
+    const FRAMES: usize = 4;
+    let mut waiting = 0;
+    for _ in 0..FRAMES {
+        let image = render_to_image_as(gpu, format, width, height, |encoder, view| render(host, encoder, view));
+        waiting = submitted(host);
+        if waiting == 0 {
+            return image;
+        }
+    }
+    panic!("{FRAMES} frames rendered and {waiting} tile uploads are still undrawn")
+}
+
+/// [`render_drawn_as`] into [`TARGET_FORMAT`].
+pub fn render_drawn<T>(
+    gpu: &Gpu,
+    width: u32,
+    height: u32,
+    host: &mut T,
+    render: impl FnMut(&mut T, &mut wgpu::CommandEncoder, &wgpu::TextureView),
+    submitted: impl FnMut(&mut T) -> usize,
+) -> RgbaImage {
+    render_drawn_as(gpu, TARGET_FORMAT, width, height, host, render, submitted)
+}
+
 /// The target formats a renderer frame can be read back from, as an sRGB
 /// 8-bit image comparable with the goldens: `Rgba8UnormSrgb` as stored, and
 /// `Rgba16Float` (linear, an HDR-capable plane's format) encoded to sRGB on
