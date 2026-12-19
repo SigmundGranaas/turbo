@@ -1115,6 +1115,9 @@ impl CameraState {
 }
 
 pub struct Map {
+    /// The tiles' textures (raster and DEM caches) are made through this account and charged to it: a cache's memory,
+    /// which the device's owner may ask back.
+    tiles: vermeer_gpu::Account,
     device: Arc<wgpu::Device>,
     queue: crate::upload::UploadQueue,
     surface_format: wgpu::TextureFormat,
@@ -1321,6 +1324,7 @@ impl Map {
         options: MapOptions,
     ) -> Result<Self, MapError> {
         let device = Arc::new(timeline.device().clone());
+        let tiles = timeline.memory().account("turbomap.tiles", vermeer_gpu::Hold::Spare);
         let renderer = Renderer::new(&device, &queue, &timeline, surface_format, initial_size)?;
         // Every pipeline draws inside the one frame pass, whose MSAA colour
         // target matches the surface format and resolves straight to it.
@@ -1355,6 +1359,7 @@ impl Map {
             aerial_haze: true,
         };
         Ok(Self {
+            tiles,
             device,
             queue,
             surface_format,
@@ -1685,6 +1690,7 @@ impl Map {
             .forget_layer(turbomap_world::WorldLayerId(0));
         let halo = source.dem_halo_px();
         let cache = TerrainCache::new(
+            self.tiles.clone(),
             self.device.clone(),
             self.queue.clone(),
             &self.terrain.shared,
@@ -1926,6 +1932,7 @@ impl Map {
             &self.terrain.shadow_map.layout,
         );
         let cache = TextureCache::new(
+            self.tiles.clone(),
             self.device.clone(),
             self.queue.clone(),
             pipeline.texture_bind_group_layout.clone(),

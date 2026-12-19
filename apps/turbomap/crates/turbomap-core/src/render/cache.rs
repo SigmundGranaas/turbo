@@ -10,6 +10,8 @@ pub(crate) struct CacheEntry {
     // `bind_group` keeps the underlying texture+view alive through wgpu's
     // internal Arcs, so we don't need to hold them separately here.
     pub bind_group: wgpu::BindGroup,
+    /// The tile's texture as Run memory (every mip level): what a draw on Run reads it as.
+    pub memory: vermeer_passes::run::Memory,
     pub bytes: usize,
     pub created_at: Instant,
     /// The tile's texture upload (every mip level; tickets are handed over
@@ -23,6 +25,8 @@ pub(crate) struct TextureCache {
     lru: VecDeque<TileId>,
     bytes_used: usize,
     budget_bytes: usize,
+    /// What the tiles' textures are made through and charged to: a cache's memory, given back on demand.
+    account: vermeer_gpu::Account,
     device: Arc<wgpu::Device>,
     queue: crate::upload::UploadQueue,
     bind_group_layout: Arc<wgpu::BindGroupLayout>,
@@ -49,6 +53,7 @@ pub(crate) struct TextureCache {
 
 impl TextureCache {
     pub(crate) fn new(
+        account: vermeer_gpu::Account,
         device: Arc<wgpu::Device>,
         queue: crate::upload::UploadQueue,
         bind_group_layout: Arc<wgpu::BindGroupLayout>,
@@ -62,6 +67,7 @@ impl TextureCache {
             lru: VecDeque::new(),
             bytes_used: 0,
             budget_bytes,
+            account,
             device,
             queue,
             bind_group_layout,
@@ -177,7 +183,7 @@ impl TextureCache {
             vec![texels.to_vec()]
         };
         let mip_count = chain.len() as u32;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-tile-texture"),
             size: wgpu::Extent3d {
                 width,
@@ -232,13 +238,12 @@ impl TextureCache {
                 },
             ],
         });
-        // texture + view are kept alive via the bind group's internal Arcs.
-        let _ = texture;
-        let _ = view;
+        drop(view);
         self.entries.insert(
             id,
             CacheEntry {
                 bind_group,
+                memory: vermeer_passes::run::Memory::texture(texture),
                 bytes,
                 created_at: Instant::now(),
                 uploaded: uploaded.expect("a mip chain has at least its base level"),
@@ -419,6 +424,7 @@ mod tests {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let uploads = crate::upload::UploadQueue::new(1.0);
         let mut cache = TextureCache::new(
+            vermeer_gpu::memory(&device).account("tiles", vermeer_gpu::Hold::Spare),
             Arc::new(device),
             uploads.clone(),
             Arc::new(layout),

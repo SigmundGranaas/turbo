@@ -253,6 +253,7 @@ impl TerrainCache {
     /// sampler held by `TerrainShared`. Created in `set_terrain_source`
     /// — the shared resources outlive any individual cache.
     pub(crate) fn new(
+        account: vermeer_gpu::Account,
         device: Arc<wgpu::Device>,
         queue: crate::upload::UploadQueue,
         shared: &TerrainShared,
@@ -260,6 +261,7 @@ impl TerrainCache {
         halo_px: u32,
     ) -> Self {
         let cache = TextureCache::new(
+            account,
             device,
             queue,
             shared.bind_group_layout.clone(),
