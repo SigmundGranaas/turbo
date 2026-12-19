@@ -14,6 +14,7 @@ workspace = true
 wgpu.workspace = true
 vermeer-gpu.workspace = true
 vermeer-passes.workspace = true
+vermeer-color.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 log.workspace = true

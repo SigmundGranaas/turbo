@@ -3788,8 +3788,14 @@ impl Map {
             LayerEntry::Custom(c) => c.layer.draw(draw),
             _ => unreachable!("a custom ground draw names a custom layer"),
         };
-        // The host's texture, lent to Run for this frame: what the frame is resolved into.
-        let target = vermeer_passes::run::Memory::texture_seen_as(self.buffers.adopt(target.clone(), 0), self.surface_format);
+        // The host's texture, lent to Run for this frame: what the frame is resolved into. An 8-bit surface holds
+        // sRGB-encoded pixels (the frame blends in linear light and is encoded on write); a float one, linear light.
+        let adopted = self.buffers.adopt(target.clone(), 0);
+        let target = if self.surface_format.is_srgb() {
+            vermeer_passes::run::Memory::encoded(adopted, vermeer_color::ColorState::srgb())
+        } else {
+            vermeer_passes::run::Memory::texture(adopted)
+        };
         let encoded = Instant::now();
         run.start(targets.color(), targets.depth(), &target, start.clear, start.sky.as_ref(), start.floor.as_ref(), ao, start.ground, &fields, &mut custom)?;
         self.last_frame_metrics.phases.pass = encoded.elapsed();
