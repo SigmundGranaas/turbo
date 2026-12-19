@@ -97,11 +97,16 @@ pub use vermeer_passes::run::{Bind, DrawCall};
 
 impl CustomLayerInit {
     /// **A draw program's manifest for this frame**: `vertex` and `fragment` entry points, drawing into the frame's
-    /// colour at its samples, premultiplied `over` what is beneath; with `ground`, testing and writing the frame's
-    /// depth (less or equal), as the built-in ground layers do.
+    /// colour at its samples, premultiplied `over` what is beneath, on the frame's depth: with `ground`, testing and
+    /// writing it (less or equal), as the built-in ground layers do; else passing it always and leaving it.
     pub fn draw_manifest(&self, name: &str, vertex: &str, fragment: &str, ground: bool) -> String {
         let target = super::run_passes::manifest_format(self.color_format).unwrap_or_else(|e| panic!("{e}"));
-        let depth = if ground { r#","depth":"depth32float","depth_compare":"less_equal","depth_write":true"# } else { "" };
+        // The frame's depth is on every draw of its colour (one render pass): an overlay passes it always and leaves it.
+        let depth = if ground {
+            r#","depth":"depth32float","depth_compare":"less_equal","depth_write":true"#
+        } else {
+            r#","depth":"depth32float","depth_compare":"always","depth_write":false"#
+        };
         format!(
             r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{},"blend":"over"{depth}}}"#,
             self.sample_count

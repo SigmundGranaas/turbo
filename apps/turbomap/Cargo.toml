@@ -66,10 +66,10 @@ egui-winit = "0.36"
 # Run (SigmundGranaas/munch, private), the frame turbomap draws on: the device's timeline its host hands the map
 # (vermeer-gpu), the passes and their programs (vermeer-passes). A binary that makes a timeline and draws carries the
 # process's executor (vermeer-work-executor's `carry!`); the browser build connects its worker's (vermeer-work-browser).
-vermeer-gpu = { git = "https://github.com/SigmundGranaas/munch.git", rev = "44239ea612898fcc80b2814e0e91b21bbf0837b8" }
-vermeer-passes = { git = "https://github.com/SigmundGranaas/munch.git", rev = "44239ea612898fcc80b2814e0e91b21bbf0837b8" }
-vermeer-work-executor = { git = "https://github.com/SigmundGranaas/munch.git", rev = "44239ea612898fcc80b2814e0e91b21bbf0837b8" }
-vermeer-work-browser = { git = "https://github.com/SigmundGranaas/munch.git", rev = "44239ea612898fcc80b2814e0e91b21bbf0837b8" }
+vermeer-gpu = { git = "https://github.com/SigmundGranaas/munch.git", rev = "783dd897a0a2a8ffaa0854b739d5abc4b00a59d5" }
+vermeer-passes = { git = "https://github.com/SigmundGranaas/munch.git", rev = "783dd897a0a2a8ffaa0854b739d5abc4b00a59d5" }
+vermeer-work-executor = { git = "https://github.com/SigmundGranaas/munch.git", rev = "783dd897a0a2a8ffaa0854b739d5abc4b00a59d5" }
+vermeer-work-browser = { git = "https://github.com/SigmundGranaas/munch.git", rev = "783dd897a0a2a8ffaa0854b739d5abc4b00a59d5" }
 
 # Workspace-level lints: match apps/tileserver's strict posture.
 [workspace.lints.rust]
@@ -81,5 +81,5 @@ all = { level = "warn", priority = -1 }
 # munch's forks of naga and wgpu-hal (its third_party/README.md): vermeer-gpu's submission wait is one of wgpu-hal's
 # changes. A [patch] applies only from the top workspace, so turbomap's names them here.
 [patch.crates-io]
-naga = { git = "https://github.com/SigmundGranaas/munch.git", rev = "44239ea612898fcc80b2814e0e91b21bbf0837b8" }
-wgpu-hal = { git = "https://github.com/SigmundGranaas/munch.git", rev = "44239ea612898fcc80b2814e0e91b21bbf0837b8" }
+naga = { git = "https://github.com/SigmundGranaas/munch.git", rev = "783dd897a0a2a8ffaa0854b739d5abc4b00a59d5" }
+wgpu-hal = { git = "https://github.com/SigmundGranaas/munch.git", rev = "783dd897a0a2a8ffaa0854b739d5abc4b00a59d5" }

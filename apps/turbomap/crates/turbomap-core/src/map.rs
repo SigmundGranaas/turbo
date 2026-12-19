@@ -3799,8 +3799,7 @@ impl Map {
             LayerEntry::Custom(c) => c.layer.draw(draw),
             _ => unreachable!("a custom ground draw names a custom layer"),
         };
-        let custom_depth = |layer: usize| matches!(&layers[layer], LayerEntry::Custom(c) if c.layer.phase() == CustomPhase::Ground);
-        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref(), ao, start.ground, &fields, &mut custom, &custom_depth)?;
+        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref(), ao, start.ground, &fields, &mut custom)?;
         Ok(())
     }
 

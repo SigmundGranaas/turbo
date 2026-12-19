@@ -72,8 +72,11 @@ impl RunPasses {
             let manifest = format!(r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{samples}{depth}}}"#);
             DrawProgram::new(wgsl, &manifest).map_err(|e| MapError::Run(format!("the {name} program: {e}")))
         };
+        // Every draw on the frame's colour carries its depth, so Run draws them all in one render pass (a tiled GPU
+        // loads and stores a pass's targets whole): what does not test it passes it always and leaves it.
+        let on_depth = r#","depth":"depth32float","depth_compare":"always","depth_write":false"#;
         let program_over = |name: &str, wgsl: &str, vertex: &str, fragment: &str| {
-            let manifest = format!(r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{samples},"blend":"over"}}"#);
+            let manifest = format!(r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{samples},"blend":"over"{on_depth}}}"#);
             DrawProgram::new(wgsl, &manifest).map_err(|e| MapError::Run(format!("the {name} program: {e}")))
         };
         let program_over_ground = |name: &str, wgsl: &str, vertex: &str, fragment: &str| {
@@ -85,8 +88,8 @@ impl RunPasses {
         // The ground's depth rule (`render::ground_depth_state`): less or equal, written.
         let ground = r#","depth":"depth32float","depth_compare":"less_equal","depth_write":true"#;
         let draws = vec![
-            program("sky", include_str!("sky_shader.wgsl"), "vs_main", "fs_main", "")?,
-            program("clear", CLEAR_WGSL, "vs", "fs", "")?,
+            program("sky", include_str!("sky_shader.wgsl"), "vs_main", "fs_main", on_depth)?,
+            program("clear", CLEAR_WGSL, "vs", "fs", on_depth)?,
             program("floor", include_str!("floor_shader.wgsl"), "vs_main", "fs_main", ground)?,
             DrawProgram::new(include_str!("ao_shader.wgsl"), r#"{"name":"ao","vertex":"vs_ao","fragment":"fs_ao","targets":["r16float"]}"#)
                 .map_err(|e| MapError::Run(format!("the ao program: {e}")))?,
@@ -124,7 +127,6 @@ impl RunPasses {
         ground: Vec<GroundDraw>,
         fields: &Fields<'_>,
         custom: &mut dyn FnMut(usize, &mut CustomDraw<'_>) -> Result<(), RenderError>,
-        custom_depth: &dyn Fn(usize) -> bool,
     ) -> Result<(), RenderError> {
         let mut frame = Frame::new(&self.programs);
         let mut wanted = Vec::with_capacity(3);
@@ -140,19 +142,21 @@ impl RunPasses {
         let on = frame.after(target).map_err(RenderError::run)?;
         let attach = vec![Attach::Clear { to: on, value: [clear.r, clear.g, clear.b, clear.a] }];
         let triangle = || vec![DrawCall { vertices: 3, instances: 1, first_vertex: 0 }];
-        match sky {
-            Some(globals) => frame.draw(SKY, attach, None, vec![(0, Bind::Uniform(bytemuck::bytes_of(globals).to_vec()))], triangle()),
-            None => frame.draw(CLEAR, attach, None, Vec::new(), triangle()),
-        }
-        .map_err(RenderError::run)?;
         let depth_held = frame.import(depth.clone());
         let mut targets = Targets { colour: on, depth_held, depth: None };
+        // The depth is cleared with the colour, by the frame's first draw.
+        let cleared = Some(targets.depth(&mut frame)?);
+        match sky {
+            Some(globals) => frame.draw(SKY, attach, cleared, vec![(0, Bind::Uniform(bytemuck::bytes_of(globals).to_vec()))], triangle()),
+            None => frame.draw(CLEAR, attach, cleared, Vec::new(), triangle()),
+        }
+        .map_err(RenderError::run)?;
         if let Some(globals) = floor {
             let colour = targets.colour(&mut frame)?;
             let depth = Some(targets.depth(&mut frame)?);
             frame.draw(FLOOR, colour, depth, vec![(0, Bind::Uniform(bytemuck::bytes_of(globals).to_vec()))], triangle()).map_err(RenderError::run)?;
         }
-        draw_ground(&mut frame, self.format, &mut targets, ground, fields, custom, custom_depth)?;
+        draw_ground(&mut frame, self.format, &mut targets, ground, fields, custom)?;
         wanted.push(targets.colour);
         wanted.extend(targets.depth);
         self.run(frame, &wanted)
@@ -283,19 +287,19 @@ impl Targets {
 }
 
 /// **A custom layer's draws into the ground**: its programs, numbered from 0 as it handed them, drawn over what is
-/// beneath, a ground layer's on the frame's depth.
+/// beneath, on the frame's depth (which a ground layer's program tests and writes, and an overlay's passes always:
+/// `CustomLayerInit::draw_manifest`).
 pub struct CustomDraw<'a> {
     frame: &'a mut Frame,
     targets: &'a mut Targets,
     first: usize,
-    depth: bool,
 }
 
 impl CustomDraw<'_> {
     /// Draw program `program` of the layer's with `binds` (a uniform's bytes, memory it reads) and its calls.
     pub fn draw(&mut self, program: usize, binds: Vec<(u32, Bind)>, calls: Vec<DrawCall>) -> Result<(), RenderError> {
         let colour = self.targets.colour(self.frame)?;
-        let depth = if self.depth { Some(self.targets.depth(self.frame)?) } else { None };
+        let depth = Some(self.targets.depth(self.frame)?);
         self.frame.draw(self.first + program, colour, depth, binds, calls).map_err(RenderError::run)
     }
 }
@@ -309,7 +313,6 @@ fn draw_ground(
     ground: Vec<GroundDraw>,
     fields: &Fields<'_>,
     custom: &mut dyn FnMut(usize, &mut CustomDraw<'_>) -> Result<(), RenderError>,
-    custom_depth: &dyn Fn(usize) -> bool,
 ) -> Result<(), RenderError> {
     let run = RenderError::run;
     let mut placeholder = None;
@@ -351,7 +354,8 @@ fn draw_ground(
                 let calls = (0..dems.len() as u32).map(|i| DrawCall { vertices: VERTICES, instances: 1, first_vertex: i * VERTICES }).collect();
                 let binds = vec![(0, Bind::Uniform(p.camera)), (1, Bind::Uniform(p.globals)), (2, Bind::Read(dems[0])), (4, Bind::Read(tiles))];
                 let colour = targets.colour(frame)?;
-                frame.draw_each(HILLSHADE, colour, None, binds, calls, vec![(2, dems)]).map_err(run)?;
+                let depth = Some(targets.depth(frame)?);
+                frame.draw_each(HILLSHADE, colour, depth, binds, calls, vec![(2, dems)]).map_err(run)?;
             }
             GroundDraw::Vector(p) => {
                 if p.draws.is_empty() {
@@ -373,7 +377,8 @@ fn draw_ground(
                 }
                 let binds = vec![(0, Bind::Uniform(p.camera)), (1, Bind::Read(tiles)), (2, Bind::Read(dems[0])), (4, Bind::Read(vertices[0])), (5, Bind::Read(indices[0]))];
                 let colour = targets.colour(frame)?;
-                frame.draw_each(VECTOR, colour, None, binds, calls, vec![(2, dems), (4, vertices), (5, indices)]).map_err(run)?;
+                let depth = Some(targets.depth(frame)?);
+                frame.draw_each(VECTOR, colour, depth, binds, calls, vec![(2, dems), (4, vertices), (5, indices)]).map_err(run)?;
             }
             GroundDraw::Markers { globals, instances, span: (start, end) } => {
                 if start == end {
@@ -382,7 +387,8 @@ fn draw_ground(
                 let instances = frame.import(instances);
                 let calls = vec![DrawCall { vertices: (end - start) * 6, instances: 1, first_vertex: start * 6 }];
                 let colour = targets.colour(frame)?;
-                frame.draw(MARKERS, colour, None, vec![(0, Bind::Uniform(globals)), (1, Bind::Read(instances))], calls).map_err(run)?;
+                let depth = Some(targets.depth(frame)?);
+                frame.draw(MARKERS, colour, depth, vec![(0, Bind::Uniform(globals)), (1, Bind::Read(instances))], calls).map_err(run)?;
             }
             GroundDraw::Tubes { block, vertices, indices, range } => {
                 let (vertices, indices) = (frame.import(vertices), frame.import(indices));
@@ -396,7 +402,8 @@ fn draw_ground(
                 let calls = spans.iter().map(|&(start, end)| DrawCall { vertices: (end - start) * 6, instances: 1, first_vertex: start * 6 }).collect();
                 let binds = vec![(0, Bind::Uniform(block)), (1, Bind::Read(atlas)), (3, Bind::Read(instances))];
                 let colour = targets.colour(frame)?;
-                frame.draw(program, colour, None, binds, calls).map_err(run)?;
+                let depth = Some(targets.depth(frame)?);
+                frame.draw(program, colour, depth, binds, calls).map_err(run)?;
             }
             GroundDraw::Clouds { params } => {
                 let (scene, first) = fields.clouds.expect("a clouds draw comes from a map with clouds");
@@ -404,7 +411,7 @@ fn draw_ground(
                 targets.colour = scene.overlay(frame, first, targets.colour, format, &params, 2).map_err(run)?;
             }
             GroundDraw::Custom { layer, first_program } => {
-                let mut draw = CustomDraw { frame, targets, first: first_program, depth: custom_depth(layer) };
+                let mut draw = CustomDraw { frame, targets, first: first_program };
                 custom(layer, &mut draw)?;
             }
         }
