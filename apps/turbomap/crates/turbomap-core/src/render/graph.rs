@@ -156,6 +156,8 @@ pub(crate) struct MsaaAttachments<'a> {
     pub color_view: &'a wgpu::TextureView,
     pub resolve_target: &'a wgpu::TextureView,
     pub depth_view: &'a wgpu::TextureView,
+    /// Load when Run's floor cleared and wrote the depth before this pass; clear (to 1) when nothing did.
+    pub depth_load: wgpu::LoadOp<f32>,
 }
 
 /// A deferred draw contribution to the shared MSAA pass.
@@ -345,7 +347,7 @@ impl FrameGraph {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: attachments.depth_view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: attachments.depth_load,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,

@@ -39,7 +39,6 @@ use crate::{
         ao::{AoField, AoKey},
         cache::CacheStats,
         custom::{CustomFrameCtx, CustomLayer, CustomLayerInit, CustomPhase},
-        floor::FloorPipeline,
         frame::{RenderFrame, TerrainFrameInputs},
         gpu_timestamps::GpuTimestamps,
         graph::{
@@ -631,7 +630,7 @@ impl Renderer {
         let account = timeline.memory().account("turbomap.frame", vermeer_gpu::Hold::Shown);
         Ok(Self {
             gpu_timestamps: GpuTimestamps::new(device, queue),
-            targets: FrameTargets::new(device, account, initial_size, surface_format),
+            targets: FrameTargets::new(account, initial_size, surface_format),
             run: crate::render::run_passes::RunPasses::new(timeline, surface_format, crate::render::MSAA_SAMPLES)?,
         })
     }
@@ -692,10 +691,6 @@ struct OverlaysSubsystem {
 /// The environment look: analytic sky, the sub-sea floor backstop, scene
 /// lighting, the weather-cloud composite, and the 3D look gates.
 struct AtmosphereSubsystem {
-    /// Sub-sea-level ground "floor" backstop, drawn after the sky and before
-    /// the terrain so streaming gaps show neutral sea-grey instead of
-    /// see-through holes; depth-writes so real terrain overdraws it.
-    floor: FloorPipeline,
     /// Scene lighting — the sun driving terrain shading, sky, aerial
     /// perspective + clouds. See [`crate::lighting::Lighting`].
     lighting: Lighting,
@@ -1352,7 +1347,6 @@ impl Map {
             route_tubes: RouteTubeState::default(),
         };
         let atmosphere = AtmosphereSubsystem {
-            floor: FloorPipeline::new(device.clone(), queue.clone(), surface_format),
             lighting: Lighting::default(),
             clouds: None,
             sky_enabled: true,
@@ -2318,7 +2312,7 @@ impl Map {
         // Depth + MSAA colour must match the surface size or Metal asserts on
         // the next render; FrameTargets recreates them together (no-op when
         // unchanged or degenerate).
-        self.renderer.targets.resize(&self.device, (width, height));
+        self.renderer.targets.resize((width, height));
         self.sync_scenes();
     }
 
@@ -3686,7 +3680,7 @@ impl Map {
     };
     const PASS_FLOOR: PassDesc = PassDesc {
         name: "floor",
-        phase: FramePhase::GroundMsaa,
+        phase: FramePhase::BeforeFrame,
         reads: &[],
         writes: &[Res::ColorMsaa, Res::Depth],
     };
@@ -4168,19 +4162,19 @@ impl Map {
         // feature — it silently regraded the whole authored palette; removed
         // 2026-07-03 to restore the golden-locked cartographic look. HDR post
         // returns deliberately with water v2, goldens re-baselined on purpose.)
-        // The frame's start, on Run: the multisampled colour cleared to the background and the sky drawn on it, when
-        // the camera is tilted and the sky's pass is not masked off. Submitted now; the frame pass draws over it.
-        {
+        // The frame's start, on Run: the multisampled colour cleared to the background, the sky drawn on it when the
+        // camera is tilted, and the floor below the terrain (which clears the depth and writes it), each unless its
+        // pass is masked off. Submitted now; the frame pass draws over it, loading the depth the floor wrote.
+        let depth_load = {
+            let sky = frame.sky_globals.as_ref().filter(|_| graph.run_now(&Self::PASS_SKY, || ()).is_some());
+            let floor = frame.floor_globals.as_ref().filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some());
             let Renderer { run, targets, .. } = &mut self.renderer;
-            let drawn = match frame.sky_globals.as_ref() {
-                Some(globals) => graph.run_now(&Self::PASS_SKY, || run.start(targets.color(), clear, Some(globals))),
-                None => None,
-            };
-            match drawn {
-                Some(started) => started?,
-                None => run.start(targets.color(), clear, None)?,
+            if run.start(targets.color(), targets.depth(), clear, sky, floor)? {
+                wgpu::LoadOp::Load
+            } else {
+                wgpu::LoadOp::Clear(1.0)
             }
-        }
+        };
         let pass_started = Instant::now();
         if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
             ts.scope_begin("frame-pass", encoder);
@@ -4190,7 +4184,6 @@ impl Map {
             let placeholder_dem = &self.terrain.shared.placeholder_bind_group;
             let shadow_bg = &self.terrain.shadow_map.bind_group;
             let renderer = &self.renderer;
-            let atmosphere = &self.atmosphere;
             let symbols = &self.symbols;
             let overlays = &self.overlays;
             let layers = &self.basemap.layers;
@@ -4198,11 +4191,6 @@ impl Map {
             let frame_ref = &frame;
 
             let mut draws = DrawList::new();
-            if let Some(g) = frame.floor_globals.as_ref() {
-                draws.add(&Self::PASS_FLOOR, None, move |pass| {
-                    atmosphere.floor.draw(g, pass)
-                });
-            }
             let prepared_markers_ref = prepared_markers.as_ref();
             for (i, prepared) in prepared_layers {
                 // Tile layers are `layer:<id>` nodes; custom layers get their
@@ -4294,6 +4282,7 @@ impl Map {
                     color_view: renderer.targets.color_view(),
                     resolve_target: target,
                     depth_view: renderer.targets.depth_view(),
+                    depth_load,
                 },
                 draws,
             );

@@ -60,6 +60,19 @@ fn golden_sky_horizon() {
     );
 }
 
+/// Terrain under a camera tilted toward the horizon: the sky above, the relief below, and the sea-grey floor where
+/// the far field has no terrain tile, written to depth so the terrain overdraws it wherever it is.
+#[test]
+fn golden_terrain_tilted() {
+    run(
+        "terrain-tilted",
+        GoldenConfig {
+            max_channel_diff: 6,
+            max_outlier_frac: 0.02,
+        },
+    );
+}
+
 #[test]
 fn golden_raster_parchment() {
     // Flat colour — essentially driver-independent, so hold it tight.

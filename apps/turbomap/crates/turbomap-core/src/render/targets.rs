@@ -20,7 +20,9 @@ pub(crate) struct FrameTargets {
     color: vermeer_passes::run::Memory,
     color_view: wgpu::TextureView,
     /// Depth attachment so the back of a 3D mountain doesn't overdraw the
-    /// front. Shared by every draw in the frame pass.
+    /// front. Shared by every draw in the frame pass, and by Run's floor before
+    /// it (which clears it and writes it). Run memory and a view of one texture.
+    depth: vermeer_passes::run::Memory,
     depth_view: wgpu::TextureView,
     /// The surface format the colour attachment was built with.
     format: wgpu::TextureFormat,
@@ -31,17 +33,18 @@ pub(crate) struct FrameTargets {
 
 impl FrameTargets {
     pub(crate) fn new(
-        device: &wgpu::Device,
         account: vermeer_gpu::Account,
         size: (u32, u32),
         format: wgpu::TextureFormat,
     ) -> Self {
         let (color, color_view) = create_msaa_color(&account, size, format);
+        let (depth, depth_view) = create_depth(&account, size);
         Self {
             account,
             color,
             color_view,
-            depth_view: create_depth_view(device, size),
+            depth,
+            depth_view,
             format,
             size,
         }
@@ -50,12 +53,12 @@ impl FrameTargets {
     /// Recreate every attachment for a new surface size. No-op when the size is
     /// unchanged or degenerate (0 in either dimension) — the depth + colour
     /// targets must always match the surface or Metal asserts on the next draw.
-    pub(crate) fn resize(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+    pub(crate) fn resize(&mut self, size: (u32, u32)) {
         if size == self.size || size.0 == 0 || size.1 == 0 {
             return;
         }
         (self.color, self.color_view) = create_msaa_color(&self.account, size, self.format);
-        self.depth_view = create_depth_view(device, size);
+        (self.depth, self.depth_view) = create_depth(&self.account, size);
         self.size = size;
     }
 
@@ -68,13 +71,18 @@ impl FrameTargets {
         &self.color_view
     }
 
+    /// The multisampled depth target as Run memory: what Run's floor clears and writes.
+    pub(crate) fn depth(&self) -> &vermeer_passes::run::Memory {
+        &self.depth
+    }
+
     pub(crate) fn depth_view(&self) -> &wgpu::TextureView {
         &self.depth_view
     }
 }
 
-fn create_depth_view(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+fn create_depth(account: &vermeer_gpu::Account, size: (u32, u32)) -> (vermeer_passes::run::Memory, wgpu::TextureView) {
+    let texture = account.texture(&wgpu::TextureDescriptor {
         label: Some("turbomap-depth"),
         size: wgpu::Extent3d {
             width: size.0.max(1),
@@ -88,7 +96,8 @@ fn create_depth_view(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureVi
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (vermeer_passes::run::Memory::texture(texture), view)
 }
 
 /// Build the multisampled colour attachment the frame pass renders into,
