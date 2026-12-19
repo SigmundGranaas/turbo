@@ -33,6 +33,12 @@ const RASTER: usize = 5;
 /// Vector: a call a tile (`vector_run.wgsl`), each reading its own vertices, index list and DEM, the tile's block by
 /// the slot its first vertex carries; premultiplied over what is beneath.
 const VECTOR: usize = 6;
+/// Markers at their slot in the ground (a scene's circle layer): a call a range, six vertices a marker
+/// (`marker_run.wgsl`), premultiplied over what is beneath.
+const MARKERS: usize = 7;
+/// Route tubes: an index range of the tubes' mesh (`route_run.wgsl`), back faces culled, on the ground's depth rule,
+/// premultiplied over what is beneath.
+const TUBES: usize = 8;
 
 const CLEAR_WGSL: &str = "
 @vertex
@@ -80,6 +86,12 @@ impl RunPasses {
             program_over("hillshade", include_str!("hillshade_run.wgsl"), "vs_main", "fs_main")?,
             program_over_ground("raster", include_str!("shader_run.wgsl"), "vs_main", "fs_main")?,
             program_over("vector", include_str!("vector_run.wgsl"), "vs_main", "fs_main")?,
+            program_over("markers", include_str!("marker_run.wgsl"), "vs_main", "fs_main")?,
+            DrawProgram::new(
+                include_str!("route_run.wgsl"),
+                &format!(r#"{{"name":"tubes","vertex":"vs_main","fragment":"fs_main","targets":["{target}"],"samples":{samples},"blend":"over","cull":"back","front":"ccw","depth":"depth32float","depth_compare":"less_equal","depth_write":true}}"#),
+            )
+            .map_err(|e| MapError::Run(format!("the tubes program: {e}")))?,
         ];
         let programs = Programs::with_draws(timeline, Vec::new(), draws).map_err(|e| MapError::Run(e.to_string()))?;
         let pool = Pool::new(&programs);
