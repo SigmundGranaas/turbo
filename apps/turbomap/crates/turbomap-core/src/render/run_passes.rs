@@ -27,6 +27,9 @@ const FLOOR: usize = 2;
 const AO: usize = 3;
 /// Hillshade: a call a tile, each reading its own DEM (`hillshade_run.wgsl`), premultiplied over what is beneath.
 const HILLSHADE: usize = 4;
+/// Raster: a call a (basemap texture, DEM tile) batch (`shader_run.wgsl`), displaced, lit and shadowed, premultiplied
+/// over what is beneath, on the ground's depth rule.
+const RASTER: usize = 5;
 
 const CLEAR_WGSL: &str = "
 @vertex
@@ -57,6 +60,12 @@ impl RunPasses {
             let manifest = format!(r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{samples},"blend":"over"}}"#);
             DrawProgram::new(wgsl, &manifest).map_err(|e| MapError::Run(format!("the {name} program: {e}")))
         };
+        let program_over_ground = |name: &str, wgsl: &str, vertex: &str, fragment: &str| {
+            let manifest = format!(
+                r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{samples},"blend":"over","depth":"depth32float","depth_compare":"less_equal","depth_write":true}}"#
+            );
+            DrawProgram::new(wgsl, &manifest).map_err(|e| MapError::Run(format!("the {name} program: {e}")))
+        };
         // The ground's depth rule (`render::ground_depth_state`): less or equal, written.
         let ground = r#","depth":"depth32float","depth_compare":"less_equal","depth_write":true"#;
         let draws = vec![
@@ -66,6 +75,7 @@ impl RunPasses {
             DrawProgram::new(include_str!("ao_shader.wgsl"), r#"{"name":"ao","vertex":"vs_ao","fragment":"fs_ao","targets":["r16float"]}"#)
                 .map_err(|e| MapError::Run(format!("the ao program: {e}")))?,
             program_over("hillshade", include_str!("hillshade_run.wgsl"), "vs_main", "fs_main")?,
+            program_over_ground("raster", include_str!("shader_run.wgsl"), "vs_main", "fs_main")?,
         ];
         let programs = Programs::with_draws(timeline, Vec::new(), draws).map_err(|e| MapError::Run(e.to_string()))?;
         let pool = Pool::new(&programs);
