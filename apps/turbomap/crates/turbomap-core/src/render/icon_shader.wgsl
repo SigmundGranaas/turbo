@@ -12,17 +12,10 @@ struct Globals {
 @group(0) @binding(1) var atlas_tex: texture_2d<f32>;
 @group(0) @binding(2) var atlas_samp: sampler;
 
-struct VertexInput {
-    @location(0) corner: vec2<f32>, // unit quad [0,1]^2
-};
-
-struct InstanceInput {
-    @location(1) screen_centre: vec2<f32>,
-    @location(2) size_px: vec2<f32>,
-    @location(3) atlas_origin: vec2<f32>, // normalised [0,1]
-    @location(4) atlas_size: vec2<f32>,   // normalised [0,1]
-    @location(5) tint: vec4<f32>,         // linear rgba
-};
+// Drawn by Run (`run_passes`): a call a range of icons, six vertices each (the quad (0,0) (1,0) (1,1), (0,0) (1,1)
+// (0,1)); a call over icons [start, end) starts at vertex 6 * start. The icons, nine words each as the CPU's
+// `IconInstance` lays them (screen centre x, y; size x, y; atlas origin x, y; atlas size x, y; tint, four 8-bit unorms).
+@group(0) @binding(3) var<storage, read> icons: array<u32>;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -31,17 +24,25 @@ struct VertexOutput {
 };
 
 @vertex
-fn vs_main(in: VertexInput, inst: InstanceInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let c = index % 6u;
+    let corner = vec2<f32>(select(0.0, 1.0, c == 1u || c == 2u || c == 4u), select(0.0, 1.0, c == 2u || c == 4u || c == 5u));
+    let w = 9u * (index / 6u);
+    let screen_centre = vec2<f32>(bitcast<f32>(icons[w]), bitcast<f32>(icons[w + 1u]));
+    let size_px = vec2<f32>(bitcast<f32>(icons[w + 2u]), bitcast<f32>(icons[w + 3u]));
+    let atlas_origin = vec2<f32>(bitcast<f32>(icons[w + 4u]), bitcast<f32>(icons[w + 5u]));
+    let atlas_size = vec2<f32>(bitcast<f32>(icons[w + 6u]), bitcast<f32>(icons[w + 7u]));
+    let tint = unpack4x8unorm(icons[w + 8u]);
     // Centre the unit quad on the anchor.
-    let pixel = inst.screen_centre + (in.corner - vec2<f32>(0.5, 0.5)) * inst.size_px;
+    let pixel = screen_centre + (corner - vec2<f32>(0.5, 0.5)) * size_px;
     let ndc = vec2<f32>(
         pixel.x / globals.viewport.x * 2.0 - 1.0,
         1.0 - pixel.y / globals.viewport.y * 2.0,
     );
     var out: VertexOutput;
     out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
-    out.uv = inst.atlas_origin + in.corner * inst.atlas_size;
-    out.tint = inst.tint;
+    out.uv = atlas_origin + corner * atlas_size;
+    out.tint = tint;
     return out;
 }
 
@@ -67,5 +68,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // the tint wins; the surrounding band stays white.
     let rgb = mix(vec3<f32>(1.0, 1.0, 1.0), in.tint.rgb, fill_alpha);
     let alpha = max(fill_alpha * in.tint.a, halo_alpha);
-    return vec4<f32>(rgb, alpha);
+    // Premultiplied, laid over what is beneath (Run's `over`): what straight-alpha blending drew.
+    return vec4<f32>(rgb * alpha, alpha);
 }

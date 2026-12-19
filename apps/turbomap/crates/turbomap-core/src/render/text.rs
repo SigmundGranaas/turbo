@@ -3,7 +3,6 @@
 //! does AABB collision in screen space, and draws the surviving glyphs.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -28,12 +27,6 @@ use super::vector_cache::VectorMeshCache;
 struct Globals {
     viewport: [f32; 2],
     _pad: [f32; 2],
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable)]
-struct Vertex {
-    corner: [f32; 2],
 }
 
 #[repr(C)]
@@ -75,15 +68,14 @@ pub(crate) struct PreparedText {
 }
 
 pub(crate) struct TextPipeline {
-    pipeline: wgpu::RenderPipeline,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
+    /// The frame's glyph instances, eighteen words each, written for Run's text program (`text_shader.wgsl`).
     instance_buffer: wgpu::Buffer,
+    instances: vermeer_passes::run::Memory,
     instance_capacity: u64,
-    globals_buffer: wgpu::Buffer,
+    /// The glyph atlas: written as glyphs are placed, read by Run as `atlas_memory`.
     atlas_texture: wgpu::Texture,
-    bind_group: wgpu::BindGroup,
-    device: Arc<wgpu::Device>,
+    atlas_memory: vermeer_passes::run::Memory,
+    account: vermeer_gpu::Account,
     queue: crate::upload::UploadQueue,
     atlas: FontAtlas,
     /// Anchor-relative laid-out glyphs, keyed by (text, font_size). Avoids
@@ -111,191 +103,25 @@ pub(crate) struct TextPipeline {
     frame_marker_anchors: std::collections::HashSet<(u32, u32)>,
 }
 
+// The shader reads an instance as 18 words: the layout it reads is this one.
+const _: () = assert!(std::mem::size_of::<TextInstance>() == 18 * 4);
+
+/// A buffer for `capacity` glyphs, made through `account`, read as storage by Run's text program.
+fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+    let owned = account.buffer(&wgpu::BufferDescriptor {
+        label: Some("turbomap-text-instance"),
+        size: capacity * std::mem::size_of::<TextInstance>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+}
+
 impl TextPipeline {
-    pub(crate) fn new(
-        device: Arc<wgpu::Device>,
-        queue: crate::upload::UploadQueue,
-        surface_format: wgpu::TextureFormat,
-    ) -> Self {
-        use wgpu::util::DeviceExt;
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-text-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("text_shader.wgsl").into()),
-        });
-
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-text-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-text-layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        };
-        let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TextInstance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 8,
-                    shader_location: 2,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 16,
-                    shader_location: 3,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 24,
-                    shader_location: 4,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Unorm8x4,
-                    offset: 36,
-                    shader_location: 6,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 40,
-                    shader_location: 7,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Unorm8x4,
-                    offset: 32,
-                    shader_location: 5,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 44,
-                    shader_location: 8,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 48,
-                    shader_location: 9,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 56,
-                    shader_location: 10,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 60,
-                    shader_location: 11,
-                },
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-text-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_layout), Some(instance_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // The Map's single frame pass always carries a depth
-            // attachment. Text is a screen-space overlay — always in
-            // front, never writing z.
-            depth_stencil: Some(super::overlay_depth_state()),
-            multisample: super::multisample_state(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let vertices = [
-            Vertex { corner: [0.0, 0.0] },
-            Vertex { corner: [1.0, 0.0] },
-            Vertex { corner: [1.0, 1.0] },
-            Vertex { corner: [0.0, 1.0] },
-        ];
-        let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-text-quad-vb"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-text-quad-ib"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-
+    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         let instance_capacity = 4096u64;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-text-instance"),
-            size: instance_capacity * std::mem::size_of::<TextInstance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-text-globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
+        let owned = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-text-atlas"),
             size: wgpu::Extent3d {
                 width: ATLAS_SIZE,
@@ -309,46 +135,14 @@ impl TextPipeline {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-text-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-text-bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-
+        let atlas_texture = wgpu::Texture::clone(&owned);
         Self {
-            pipeline,
-            vertex_buffer,
-            index_buffer,
             instance_buffer,
+            instances,
             instance_capacity,
-            globals_buffer,
             atlas_texture,
-            bind_group,
-            device,
+            atlas_memory: vermeer_passes::run::Memory::texture(owned),
+            account,
             queue,
             atlas: FontAtlas::new(),
             layout_cache: LayoutCache::new(),
@@ -718,43 +512,30 @@ impl TextPipeline {
             );
         }
 
-        // 3. Upload globals + instances.
-        let globals = Globals {
-            viewport: self.frame_viewport,
-            _pad: [0.0; 2],
-        };
-        self.queue
-            .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
-
+        // 3. Upload the instances.
         if (self.staged.len() as u64) > self.instance_capacity {
             let mut new_cap = self.instance_capacity.max(1);
             while new_cap < self.staged.len() as u64 {
                 new_cap *= 2;
             }
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("turbomap-text-instance"),
-                size: new_cap * std::mem::size_of::<TextInstance>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            (self.instance_buffer, self.instances) = instance_storage(&self.account, new_cap);
             self.instance_capacity = new_cap;
         }
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&self.staged));
     }
 
-    /// Draw one layer's prepared glyph range inside the Map's single
-    /// render pass, on top of whatever geometry drew before it.
-    pub(crate) fn draw(&self, prepared: &PreparedText, pass: &mut wgpu::RenderPass<'_>) {
-        if prepared.start == prepared.end {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..6, 0, prepared.start..prepared.end);
+    /// **The frame's glyphs as Run draws them**: one call a layer's range, over what is beneath; none when no
+    /// layer placed one. After `finish_frame`.
+    pub(crate) fn sprites(&self, prepared: &[PreparedText]) -> Option<super::run_passes::Sprites> {
+        let spans: Vec<(u32, u32)> = prepared.iter().filter(|p| p.start < p.end).map(|p| (p.start, p.end)).collect();
+        (!spans.is_empty()).then(|| super::run_passes::Sprites {
+            program: super::run_passes::TEXT,
+            block: bytemuck::bytes_of(&Globals { viewport: self.frame_viewport, _pad: [0.0; 2] }).to_vec(),
+            instances: self.instances.clone(),
+            atlas: self.atlas_memory.clone(),
+            spans,
+        })
     }
 }
 

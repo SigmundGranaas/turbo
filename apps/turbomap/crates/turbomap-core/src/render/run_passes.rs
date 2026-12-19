@@ -34,11 +34,16 @@ const RASTER: usize = 5;
 /// the slot its first vertex carries; premultiplied over what is beneath.
 const VECTOR: usize = 6;
 /// Markers at their slot in the ground (a scene's circle layer): a call a range, six vertices a marker
-/// (`marker_run.wgsl`), premultiplied over what is beneath.
+/// (`marker_shader.wgsl`), premultiplied over what is beneath.
 const MARKERS: usize = 7;
 /// Route tubes: an index range of the tubes' mesh (`route_shader.wgsl`), back faces culled, on the ground's depth rule,
 /// premultiplied over what is beneath.
 const TUBES: usize = 8;
+
+/// The frame's icons: screen-space sprites read from storage (`icon_shader.wgsl`), over what is beneath.
+pub(crate) const ICONS: usize = 9;
+/// The frame's labels: glyphs read from storage (`text_shader.wgsl`), over what is beneath.
+pub(crate) const TEXT: usize = 10;
 
 const CLEAR_WGSL: &str = "
 @vertex
@@ -86,12 +91,14 @@ impl RunPasses {
             program_over("hillshade", include_str!("hillshade_shader.wgsl"), "vs_main", "fs_main")?,
             program_over_ground("raster", include_str!("shader.wgsl"), "vs_main", "fs_main")?,
             program_over("vector", include_str!("vector_shader.wgsl"), "vs_main", "fs_main")?,
-            program_over("markers", include_str!("marker_run.wgsl"), "vs_main", "fs_main")?,
+            program_over("markers", include_str!("marker_shader.wgsl"), "vs_main", "fs_main")?,
             DrawProgram::new(
                 include_str!("route_shader.wgsl"),
                 &format!(r#"{{"name":"tubes","vertex":"vs_main","fragment":"fs_main","targets":["{target}"],"samples":{samples},"blend":"over","cull":"back","front":"ccw","depth":"depth32float","depth_compare":"less_equal","depth_write":true}}"#),
             )
             .map_err(|e| MapError::Run(format!("the tubes program: {e}")))?,
+            program_over("icons", include_str!("icon_shader.wgsl"), "vs_main", "fs_main")?,
+            program_over("text", include_str!("text_shader.wgsl"), "vs_main", "fs_main")?,
         ];
         let programs = Programs::with_draws(timeline, Vec::new(), draws).map_err(|e| MapError::Run(e.to_string()))?;
         let pool = Pool::new(&programs);
@@ -219,6 +226,19 @@ pub(crate) enum GroundDraw {
     Tubes { block: Vec<u8>, vertices: Memory, indices: Memory, range: std::ops::Range<u32> },
     /// A custom layer: the map's layer at `layer`, whose programs start at `first_program` of Run's.
     Custom { layer: usize, first_program: usize },
+    /// The frame's icons or labels.
+    Sprites(Sprites),
+}
+
+/// **Screen-space quads read from storage**, sampling an atlas: the frame's icons ([`ICONS`]) or glyphs ([`TEXT`]).
+/// A call a range of instances, six vertices each.
+pub(crate) struct Sprites {
+    pub(crate) program: usize,
+    /// The program's block: the viewport.
+    pub(crate) block: Vec<u8>,
+    pub(crate) instances: Memory,
+    pub(crate) atlas: Memory,
+    pub(crate) spans: Vec<(u32, u32)>,
 }
 
 /// What every relief draw reads beside its own: the flat DEM a tile with none draws with, the shadow heights and the
@@ -363,6 +383,13 @@ fn draw_ground(
                 let colour = targets.colour(frame)?;
                 let depth = Some(targets.depth(frame)?);
                 frame.draw(TUBES, colour, depth, vec![(0, Bind::Uniform(block)), (1, Bind::Read(vertices)), (2, Bind::Read(indices))], calls).map_err(run)?;
+            }
+            GroundDraw::Sprites(Sprites { program, block, instances, atlas, spans }) => {
+                let (instances, atlas) = (frame.import(instances), frame.import(atlas));
+                let calls = spans.iter().map(|&(start, end)| DrawCall { vertices: (end - start) * 6, instances: 1, first_vertex: start * 6 }).collect();
+                let binds = vec![(0, Bind::Uniform(block)), (1, Bind::Read(atlas)), (3, Bind::Read(instances))];
+                let colour = targets.colour(frame)?;
+                frame.draw(program, colour, None, binds, calls).map_err(run)?;
             }
             GroundDraw::Custom { layer, first_program } => {
                 let mut draw = CustomDraw { frame, targets, first: first_program, depth: custom_depth(layer) };

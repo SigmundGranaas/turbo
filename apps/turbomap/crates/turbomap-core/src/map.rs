@@ -42,7 +42,7 @@ use crate::{
         frame::{RenderFrame, TerrainFrameInputs},
         gpu_timestamps::GpuTimestamps,
         graph::{
-            DrawList, FrameGraph, FramePhase, MsaaAttachments, PassDesc, PassMask, PassTiming, Res,
+            FrameGraph, FramePhase, PassDesc, PassMask, PassTiming, Res,
         },
         hillshade::{HillshadePipeline, PreparedHillshade},
         icon::{IconPipeline, PreparedIcons},
@@ -1360,12 +1360,12 @@ impl Map {
             ao,
         };
         let symbols = SymbolsSubsystem {
-            text: TextPipeline::new(device.clone(), queue.clone(), surface_format),
-            icons: IconPipeline::new(device.clone(), queue.clone(), surface_format),
+            text: TextPipeline::new(buffers.clone(), queue.clone()),
+            icons: IconPipeline::new(buffers.clone(), queue.clone()),
         };
         let overlays = OverlaysSubsystem {
             markers: MarkerManager::default(),
-            marker_pipeline: MarkerPipeline::new(device.clone(), buffers.clone(), queue.clone(), surface_format),
+            marker_pipeline: MarkerPipeline::new(buffers.clone(), queue.clone()),
             route_pipeline: RoutePipeline::new(buffers.clone(), queue.clone()),
             route_tubes: RouteTubeState::default(),
         };
@@ -4212,13 +4212,24 @@ impl Map {
                 ground.extend(self.route_tubes_legacy(&frame));
             }
             ground.extend(overlay_custom);
+            // The overlays over all of it, in their nodes' order: icons, then labels (a label centred on a shield sits on
+            // it), then the host's markers on top (scene circle layers drew at their slots above).
+            if graph.declare(&Self::PASS_ICONS, None) {
+                ground.extend(self.symbols.icons.sprites(&prepared_icons).map(GroundDraw::Sprites));
+            }
+            if graph.declare(&Self::PASS_TEXT, None) {
+                ground.extend(self.symbols.text.sprites(&prepared_text).map(GroundDraw::Sprites));
+            }
+            if host_markers_present && graph.declare(&Self::PASS_MARKERS, None) {
+                if let Some(p) = prepared_markers.as_ref() {
+                    ground.push(GroundDraw::Markers {
+                        globals: p.globals.clone(),
+                        instances: p.instances.clone(),
+                        span: p.spans[host_marker_segment],
+                    });
+                }
+            }
         }
-        let ground_depth = ground.iter().any(|d| match d {
-            GroundDraw::Raster(p) => !p.batches.is_empty(),
-            GroundDraw::Tubes { .. } => true,
-            GroundDraw::Custom { layer, .. } => matches!(&self.basemap.layers[*layer], LayerEntry::Custom(c) if c.layer.phase() == CustomPhase::Ground),
-            _ => false,
-        });
         let start = RunStart {
             ao: ao_bake,
             clear,
@@ -4226,52 +4237,11 @@ impl Map {
             floor: frame.floor_globals.filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some()),
             ground,
         };
-        let depth_load = if start.floor.is_some() || ground_depth { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) };
         let pass_started = Instant::now();
         if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
             ts.scope_begin("frame-pass", encoder);
         }
-        {
-            let symbols = &self.symbols;
-            let overlays = &self.overlays;
-            let renderer = &self.renderer;
-            let prepared_markers_ref = prepared_markers.as_ref();
-            let mut draws = DrawList::new();
-            if !prepared_icons.is_empty() {
-                draws.add(&Self::PASS_ICONS, None, move |pass| {
-                    for p in &prepared_icons {
-                        symbols.icons.draw(p, pass);
-                    }
-                });
-            }
-            if !prepared_text.is_empty() {
-                draws.add(&Self::PASS_TEXT, None, move |pass| {
-                    for p in &prepared_text {
-                        symbols.text.draw(p, pass);
-                    }
-                });
-            }
-            // The fixed top track: host pins only (scene circle layers drew
-            // at their slots above).
-            if host_markers_present {
-                if let Some(p) = prepared_markers_ref {
-                    draws.add(&Self::PASS_MARKERS, None, move |pass| {
-                        overlays.marker_pipeline.draw(p, host_marker_segment, pass)
-                    });
-                }
-            }
-
-            graph.run_msaa(
-                encoder,
-                MsaaAttachments {
-                    color_view: renderer.targets.color_view(),
-                    resolve_target: target,
-                    depth_view: renderer.targets.depth_view(),
-                    depth_load,
-                },
-                draws,
-            );
-        }
+        graph.resolve(encoder, self.renderer.targets.color_view(), target);
         if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
             ts.scope_end(encoder);
         }

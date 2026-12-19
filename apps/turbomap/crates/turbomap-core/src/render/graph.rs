@@ -150,59 +150,6 @@ pub struct PassTiming {
     pub skipped: bool,
 }
 
-/// The attachments + clear for the shared MSAA frame pass. Owned here so the
-/// "one wgpu pass for all ground + overlay work" rule has a single home.
-pub(crate) struct MsaaAttachments<'a> {
-    pub color_view: &'a wgpu::TextureView,
-    pub resolve_target: &'a wgpu::TextureView,
-    pub depth_view: &'a wgpu::TextureView,
-    /// Load when Run's floor cleared and wrote the depth before this pass; clear (to 1) when nothing did.
-    pub depth_load: wgpu::LoadOp<f32>,
-}
-
-/// A deferred draw contribution to the shared MSAA pass.
-struct DrawNode<'f> {
-    desc: &'static PassDesc,
-    detail: Option<String>,
-    run: Box<dyn FnOnce(&mut wgpu::RenderPass<'_>) + 'f>,
-}
-
-/// The deferred contributions to the shared MSAA pass, built up during
-/// registration and consumed whole by [`FrameGraph::run_msaa`]. A separate,
-/// short-lived object (rather than state inside [`FrameGraph`]) so the
-/// borrows its closures hold over the `Map` end at `run_msaa` — later
-/// composite passes may then take `&mut` state again.
-pub(crate) struct DrawList<'f> {
-    nodes: Vec<DrawNode<'f>>,
-}
-
-impl<'f> DrawList<'f> {
-    pub(crate) fn new() -> Self {
-        Self {
-            nodes: Vec::with_capacity(12),
-        }
-    }
-
-    /// Register a draw contribution. `detail` distinguishes instances of the
-    /// same pass kind (`layer:basemap`, `layer:hillshade`).
-    pub(crate) fn add(
-        &mut self,
-        desc: &'static PassDesc,
-        detail: Option<String>,
-        f: impl FnOnce(&mut wgpu::RenderPass<'_>) + 'f,
-    ) {
-        debug_assert!(
-            matches!(desc.phase, FramePhase::GroundMsaa | FramePhase::OverlayMsaa),
-            "only Ground/Overlay contributions may join the MSAA pass"
-        );
-        self.nodes.push(DrawNode {
-            desc,
-            detail,
-            run: Box::new(f),
-        });
-    }
-}
-
 /// Record of a pass that ran (for validation).
 struct Executed {
     reads: &'static [Res],
@@ -212,11 +159,11 @@ struct Executed {
 }
 
 /// Per-frame graph. Built fresh in `Map::render`; immediate passes
-/// ([`Self::run_now`], [`Self::run_encoder`]) execute as they're registered
-/// (they need `&mut Map` state the borrow checker won't let us hold across
-/// the frame), draw contributions are collected in a [`DrawList`] and run
-/// inside the single MSAA pass by [`Self::run_msaa`]. Declarative
-/// bookkeeping (timing, mask, validation) is identical for both.
+/// ([`Self::run_now`], [`Self::run_encoder`]) execute as they're registered,
+/// the frame's draws are declared ([`Self::declare`]) as Run's frame is built
+/// (`run_passes`), and [`Self::resolve`] resolves Run's multisampled colour
+/// to the target. Declarative bookkeeping (timing, mask, validation) is
+/// identical for all.
 pub(crate) struct FrameGraph {
     mask: PassMask,
     executed: Vec<Executed>,
@@ -317,68 +264,24 @@ impl FrameGraph {
         self.record(desc, None, t0.elapsed(), false);
     }
 
-    /// Begin THE frame's single MSAA render pass, run every registered ground
-    /// contribution then every overlay contribution into it, and resolve to
-    /// the frame target. This is the only place in the renderer that begins
-    /// the frame pass — the one-pass-per-frame rule (tile-GPU load/store
-    /// cost) is enforced by construction.
-    ///
-    /// Ordering: GroundMsaa before OverlayMsaa (phase order); within a phase,
-    /// registration order (painter's order is semantic). The sort is stable.
-    pub(crate) fn run_msaa(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        attachments: MsaaAttachments<'_>,
-        draws: DrawList<'_>,
-    ) {
-        let mut nodes = draws.nodes;
-        let order = msaa_order(&nodes.iter().map(|n| n.desc.phase).collect::<Vec<_>>());
-        // Apply the schedule: drain in computed order (indices are a permutation).
-        let mut slots: Vec<Option<DrawNode<'_>>> = nodes.drain(..).map(Some).collect();
-        let nodes: Vec<DrawNode<'_>> = order
-            .into_iter()
-            .map(|i| slots[i].take().expect("permutation"))
-            .collect();
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("turbomap-frame-pass"),
+    /// **The frame's multisampled colour, drawn by Run, resolved to `target`**: a pass that draws nothing.
+    pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, colour: &wgpu::TextureView, target: &wgpu::TextureView) {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("turbomap-frame-resolve"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: attachments.color_view,
-                resolve_target: Some(attachments.resolve_target),
+                view: colour,
+                resolve_target: Some(target),
                 depth_slice: None,
-                // Cleared, with the sky drawn on it, by Run's pass before this one (`render::run_passes`).
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Discard,
-                },
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard },
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: attachments.depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: attachments.depth_load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        for node in nodes {
-            let skipped = !self.mask.enabled(node.desc.name, node.detail.as_deref());
-            if skipped {
-                self.record(node.desc, node.detail.as_deref(), Duration::ZERO, true);
-                continue;
-            }
-            let t0 = Instant::now();
-            (node.run)(&mut pass);
-            self.record(node.desc, node.detail.as_deref(), t0.elapsed(), false);
-        }
-        drop(pass);
-        // The pass's clear + end-of-pass MSAA resolve produce the frame
-        // target — record it so composite passes' `FrameTarget` reads
-        // validate. Bookkeeping-only (no timing entry): the cost is inside
-        // the contributions above.
+        // The resolve produces the frame target — record it so composite
+        // passes' `FrameTarget` reads validate. Bookkeeping-only (no timing
+        // entry): the cost is inside the draws Run timed.
         self.executed.push(Executed {
             reads: &[],
             writes: &[Res::FrameTarget],
@@ -422,15 +325,6 @@ impl FrameGraph {
             passes: self.timings,
         }
     }
-}
-
-/// The MSAA-pass schedule: contributions sorted by phase (GroundMsaa before
-/// OverlayMsaa), stable within a phase (painter's order is registration
-/// order). Pure so the scheduler is unit-testable without a GPU.
-fn msaa_order(phases: &[FramePhase]) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..phases.len()).collect();
-    idx.sort_by_key(|&i| phases[i]);
-    idx
 }
 
 #[cfg(test)]
@@ -502,19 +396,6 @@ mod tests {
         // Same shape but reading a persistent resource: fine.
         g.executed.last_mut().unwrap().reads = &[Res::HeightField];
         assert!(g.validate().is_ok());
-    }
-
-    #[test]
-    fn scheduler_orders_overlay_after_ground_stably() {
-        use FramePhase::{GroundMsaa as G, OverlayMsaa as O};
-        // Registration interleaves overlay + ground; the schedule must put
-        // every ground contribution first while preserving relative order
-        // within each phase.
-        let phases = [O, G, O, G, G, O];
-        assert_eq!(msaa_order(&phases), vec![1, 3, 4, 0, 2, 5]);
-        // Already-ordered input is untouched.
-        let phases = [G, G, O, O];
-        assert_eq!(msaa_order(&phases), vec![0, 1, 2, 3]);
     }
 
     #[test]

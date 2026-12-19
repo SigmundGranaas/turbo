@@ -4,8 +4,6 @@
 //! once by `finish_frame`. Icons draw after geometry and *before* text, so
 //! a label centred on a shield sprite sits on top of it.
 
-use std::sync::Arc;
-
 use bytemuck::{Pod, Zeroable};
 
 use crate::{
@@ -21,12 +19,6 @@ use super::vector_cache::VectorMeshCache;
 struct Globals {
     viewport: [f32; 2],
     _pad: [f32; 2],
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable)]
-struct Vertex {
-    corner: [f32; 2],
 }
 
 #[repr(C)]
@@ -47,14 +39,13 @@ pub(crate) struct PreparedIcons {
 }
 
 pub(crate) struct IconPipeline {
-    pipeline: wgpu::RenderPipeline,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
+    /// The frame's instances, nine words each, written for Run's icon program to read (`icon_shader.wgsl`).
     instance_buffer: wgpu::Buffer,
+    instances: vermeer_passes::run::Memory,
     instance_capacity: u64,
-    globals_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    device: Arc<wgpu::Device>,
+    /// The sprite atlas, as Run reads it.
+    atlas_memory: vermeer_passes::run::Memory,
+    account: vermeer_gpu::Account,
     queue: crate::upload::UploadQueue,
     atlas: SpriteAtlas,
     staged: Vec<IconInstance>,
@@ -65,162 +56,27 @@ pub(crate) struct IconPipeline {
     frame_placed: Vec<crate::text::Aabb>,
 }
 
+// The shader reads an instance as 9 words: the layout it reads is this one.
+const _: () = assert!(std::mem::size_of::<IconInstance>() == 9 * 4);
+
+/// A buffer for `capacity` icons, made through `account`, read as storage by Run's icon program.
+fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+    let owned = account.buffer(&wgpu::BufferDescriptor {
+        label: Some("turbomap-icon-instance"),
+        size: capacity * std::mem::size_of::<IconInstance>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+}
+
 impl IconPipeline {
-    pub(crate) fn new(
-        device: Arc<wgpu::Device>,
-        queue: crate::upload::UploadQueue,
-        surface_format: wgpu::TextureFormat,
-    ) -> Self {
-        use wgpu::util::DeviceExt;
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-icon-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("icon_shader.wgsl").into()),
-        });
-
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-icon-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-icon-layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        };
-        let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<IconInstance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 8,
-                    shader_location: 2,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 16,
-                    shader_location: 3,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 24,
-                    shader_location: 4,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Unorm8x4,
-                    offset: 32,
-                    shader_location: 5,
-                },
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-icon-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_layout), Some(instance_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(super::overlay_depth_state()),
-            multisample: super::multisample_state(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let vertices = [
-            Vertex { corner: [0.0, 0.0] },
-            Vertex { corner: [1.0, 0.0] },
-            Vertex { corner: [1.0, 1.0] },
-            Vertex { corner: [0.0, 1.0] },
-        ];
-        let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-icon-quad-vb"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-icon-quad-ib"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-
+    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         let instance_capacity = 512u64;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-icon-instance"),
-            size: instance_capacity * std::mem::size_of::<IconInstance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-icon-globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // The procedural atlas: built once, uploaded once. Authored sRGB →
-        // sampled as sRGB so the read decodes to linear like every other
-        // colour the renderer touches.
+        let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
+        // The procedural atlas: built once, uploaded once; a single-channel distance field.
         let atlas = SpriteAtlas::new();
-        let atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
+        let atlas_texture = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-icon-atlas"),
             size: wgpu::Extent3d {
                 width: SPRITE_ATLAS_W,
@@ -253,45 +109,12 @@ impl IconPipeline {
                 depth_or_array_layers: 1,
             },
         );
-        let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-icon-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-icon-bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-
         Self {
-            pipeline,
-            vertex_buffer,
-            index_buffer,
             instance_buffer,
+            instances,
             instance_capacity,
-            globals_buffer,
-            bind_group,
-            device,
+            atlas_memory: vermeer_passes::run::Memory::texture(atlas_texture),
+            account,
             queue,
             atlas,
             staged: Vec::new(),
@@ -382,40 +205,29 @@ impl IconPipeline {
         if self.staged.is_empty() {
             return;
         }
-        let globals = Globals {
-            viewport: self.frame_viewport,
-            _pad: [0.0; 2],
-        };
-        self.queue
-            .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
-
         if (self.staged.len() as u64) > self.instance_capacity {
             let mut new_cap = self.instance_capacity.max(1);
             while new_cap < self.staged.len() as u64 {
                 new_cap *= 2;
             }
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("turbomap-icon-instance"),
-                size: new_cap * std::mem::size_of::<IconInstance>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            (self.instance_buffer, self.instances) = instance_storage(&self.account, new_cap);
             self.instance_capacity = new_cap;
         }
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&self.staged));
     }
 
-    pub(crate) fn draw(&self, prepared: &PreparedIcons, pass: &mut wgpu::RenderPass<'_>) {
-        if prepared.start == prepared.end {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        pass.draw_indexed(0..6, 0, prepared.start..prepared.end);
+    /// **The frame's icons as Run draws them**: one call a layer's range, over what is beneath; none when no
+    /// layer placed one. After `finish_frame`.
+    pub(crate) fn sprites(&self, prepared: &[PreparedIcons]) -> Option<super::run_passes::Sprites> {
+        let spans: Vec<(u32, u32)> = prepared.iter().filter(|p| p.start < p.end).map(|p| (p.start, p.end)).collect();
+        (!spans.is_empty()).then(|| super::run_passes::Sprites {
+            program: super::run_passes::ICONS,
+            block: bytemuck::bytes_of(&Globals { viewport: self.frame_viewport, _pad: [0.0; 2] }).to_vec(),
+            instances: self.instances.clone(),
+            atlas: self.atlas_memory.clone(),
+            spans,
+        })
     }
 }
 

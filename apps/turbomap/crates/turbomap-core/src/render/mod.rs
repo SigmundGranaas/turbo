@@ -75,29 +75,6 @@ pub(crate) const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 /// a device-time decision; this constant is the single switch.)
 pub(crate) const MSAA_SAMPLES: u32 = 4;
 
-/// The `MultisampleState` every frame-pass pipeline uses, so they all match
-/// the multisampled attachment.
-pub(crate) fn multisample_state() -> wgpu::MultisampleState {
-    wgpu::MultisampleState {
-        count: MSAA_SAMPLES,
-        ..Default::default()
-    }
-}
-
-/// Depth-stencil for screen-space overlays (text, markers, draped vector
-/// geometry). They don't have
-/// meaningful depth; treat them as always-in-front of the world without
-/// writing z (so subsequent overlays don't depth-cull each other).
-pub(crate) fn overlay_depth_state() -> wgpu::DepthStencilState {
-    wgpu::DepthStencilState {
-        format: DEPTH_FORMAT,
-        depth_write_enabled: Some(false),
-        depth_compare: Some(wgpu::CompareFunction::Always),
-        stencil: wgpu::StencilState::default(),
-        bias: wgpu::DepthBiasState::default(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::mat4_is_finite;
