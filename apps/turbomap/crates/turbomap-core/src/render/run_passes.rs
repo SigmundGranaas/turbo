@@ -30,6 +30,9 @@ const HILLSHADE: usize = 4;
 /// Raster: a call a (basemap texture, DEM tile) batch (`shader_run.wgsl`), displaced, lit and shadowed, premultiplied
 /// over what is beneath, on the ground's depth rule.
 const RASTER: usize = 5;
+/// Vector: a call a tile (`vector_run.wgsl`), each reading its own vertices, index list and DEM, the tile's block by
+/// the slot its first vertex carries; premultiplied over what is beneath.
+const VECTOR: usize = 6;
 
 const CLEAR_WGSL: &str = "
 @vertex
@@ -76,6 +79,7 @@ impl RunPasses {
                 .map_err(|e| MapError::Run(format!("the ao program: {e}")))?,
             program_over("hillshade", include_str!("hillshade_run.wgsl"), "vs_main", "fs_main")?,
             program_over_ground("raster", include_str!("shader_run.wgsl"), "vs_main", "fs_main")?,
+            program_over("vector", include_str!("vector_run.wgsl"), "vs_main", "fs_main")?,
         ];
         let programs = Programs::with_draws(timeline, Vec::new(), draws).map_err(|e| MapError::Run(e.to_string()))?;
         let pool = Pool::new(&programs);
