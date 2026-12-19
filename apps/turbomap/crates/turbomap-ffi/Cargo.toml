@@ -26,6 +26,7 @@ path = "src/bin/uniffi-bindgen.rs"
 gpu-tests = []
 
 [dependencies]
+vermeer-work-executor.workspace = true
 vermeer-gpu.workspace = true
 turbomap-core = { path = "../turbomap-core" }
 turbomap-engine = { path = "../turbomap-engine" }

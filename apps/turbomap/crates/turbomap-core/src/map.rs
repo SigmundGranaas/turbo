@@ -51,7 +51,6 @@ use crate::{
         raster::{PreparedRaster, RasterPipeline},
         route::{build_tube, RoutePipeline, RouteVertex},
         shadow::{ShadowMap, HEIGHT_DIM},
-        sky::SkyPipeline,
         targets::FrameTargets,
         terrain::{Terrain, TerrainCache, TerrainOptions, TerrainShared},
         text::{PreparedText, TextPipeline},
@@ -617,19 +616,24 @@ struct Renderer {
     /// The frame's MSAA colour + depth attachments, recreated together on
     /// resize. See [`FrameTargets`].
     targets: FrameTargets,
+    /// The frame's passes on Run (munch): its start, the colour cleared and the sky drawn on it, so far.
+    run: crate::render::run_passes::RunPasses,
 }
 
 impl Renderer {
     fn new(
         device: &Arc<wgpu::Device>,
         queue: &crate::upload::UploadQueue,
+        timeline: &vermeer_gpu::Timeline,
         surface_format: wgpu::TextureFormat,
         initial_size: (u32, u32),
-    ) -> Self {
-        Self {
+    ) -> Result<Self, MapError> {
+        let account = timeline.memory().account("turbomap.frame", vermeer_gpu::Hold::Shown);
+        Ok(Self {
             gpu_timestamps: GpuTimestamps::new(device, queue),
-            targets: FrameTargets::new(device, initial_size, surface_format),
-        }
+            targets: FrameTargets::new(device, account, initial_size, surface_format),
+            run: crate::render::run_passes::RunPasses::new(timeline, surface_format, crate::render::MSAA_SAMPLES)?,
+        })
     }
 }
 
@@ -688,9 +692,6 @@ struct OverlaysSubsystem {
 /// The environment look: analytic sky, the sub-sea floor backstop, scene
 /// lighting, the weather-cloud composite, and the 3D look gates.
 struct AtmosphereSubsystem {
-    /// Analytic atmosphere sky, drawn first in the frame pass when the camera
-    /// is tilted (so the horizon band shows behind the terrain).
-    sky: SkyPipeline,
     /// Sub-sea-level ground "floor" backstop, drawn after the sky and before
     /// the terrain so streaming gaps show neutral sea-grey instead of
     /// see-through holes; depth-writes so real terrain overdraws it.
@@ -1325,7 +1326,7 @@ impl Map {
         options: MapOptions,
     ) -> Result<Self, MapError> {
         let device = Arc::new(timeline.device().clone());
-        let renderer = Renderer::new(&device, &queue, surface_format, initial_size);
+        let renderer = Renderer::new(&device, &queue, &timeline, surface_format, initial_size)?;
         // Every pipeline draws inside the one frame pass, whose MSAA colour
         // target matches the surface format and resolves straight to it.
         let shadow_map = ShadowMap::new(&device, &queue);
@@ -1351,7 +1352,6 @@ impl Map {
             route_tubes: RouteTubeState::default(),
         };
         let atmosphere = AtmosphereSubsystem {
-            sky: SkyPipeline::new(device.clone(), queue.clone(), surface_format),
             floor: FloorPipeline::new(device.clone(), queue.clone(), surface_format),
             lighting: Lighting::default(),
             clouds: None,
@@ -3680,7 +3680,7 @@ impl Map {
     };
     const PASS_SKY: PassDesc = PassDesc {
         name: "sky",
-        phase: FramePhase::GroundMsaa,
+        phase: FramePhase::BeforeFrame,
         reads: &[],
         writes: &[Res::ColorMsaa],
     };
@@ -4168,6 +4168,19 @@ impl Map {
         // feature — it silently regraded the whole authored palette; removed
         // 2026-07-03 to restore the golden-locked cartographic look. HDR post
         // returns deliberately with water v2, goldens re-baselined on purpose.)
+        // The frame's start, on Run: the multisampled colour cleared to the background and the sky drawn on it, when
+        // the camera is tilted and the sky's pass is not masked off. Submitted now; the frame pass draws over it.
+        {
+            let Renderer { run, targets, .. } = &mut self.renderer;
+            let drawn = match frame.sky_globals.as_ref() {
+                Some(globals) => graph.run_now(&Self::PASS_SKY, || run.start(targets.color(), clear, Some(globals))),
+                None => None,
+            };
+            match drawn {
+                Some(started) => started?,
+                None => run.start(targets.color(), clear, None)?,
+            }
+        }
         let pass_started = Instant::now();
         if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
             ts.scope_begin("frame-pass", encoder);
@@ -4185,11 +4198,6 @@ impl Map {
             let frame_ref = &frame;
 
             let mut draws = DrawList::new();
-            if let Some(g) = frame.sky_globals.as_ref() {
-                draws.add(&Self::PASS_SKY, None, move |pass| {
-                    atmosphere.sky.draw(g, pass)
-                });
-            }
             if let Some(g) = frame.floor_globals.as_ref() {
                 draws.add(&Self::PASS_FLOOR, None, move |pass| {
                     atmosphere.floor.draw(g, pass)
@@ -4286,7 +4294,6 @@ impl Map {
                     color_view: renderer.targets.color_view(),
                     resolve_target: target,
                     depth_view: renderer.targets.depth_view(),
-                    clear,
                 },
                 draws,
             );

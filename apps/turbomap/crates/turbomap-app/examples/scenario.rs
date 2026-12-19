@@ -18,6 +18,9 @@
 //!
 //! `--dem-url`/`--basemap-url` default to the prod tileserver + Kartverket.
 
+// This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+vermeer_work_executor::carry!();
+
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};

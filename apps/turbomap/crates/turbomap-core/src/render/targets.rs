@@ -12,9 +12,12 @@ use super::{DEPTH_FORMAT, MSAA_SAMPLES};
 
 /// Multisampled colour + depth attachments, sized to the surface.
 pub(crate) struct FrameTargets {
-    /// Multisampled colour target the frame pass renders into; resolved to the
-    /// frame's target view at pass end. Same format as the surface so the
-    /// resolve is valid.
+    /// The device memory the colour target is charged to (`vermeer_gpu`).
+    account: vermeer_gpu::Account,
+    /// Multisampled colour target: cleared and drawn into first by Run's passes (the sky, so far), then drawn into
+    /// by the frame pass and resolved to the frame's target view at its end. Same format as the surface so the resolve
+    /// is valid. The same texture as Run memory and as the frame pass's attachment.
+    color: vermeer_passes::run::Memory,
     color_view: wgpu::TextureView,
     /// Depth attachment so the back of a 3D mountain doesn't overdraw the
     /// front. Shared by every draw in the frame pass.
@@ -29,11 +32,15 @@ pub(crate) struct FrameTargets {
 impl FrameTargets {
     pub(crate) fn new(
         device: &wgpu::Device,
+        account: vermeer_gpu::Account,
         size: (u32, u32),
         format: wgpu::TextureFormat,
     ) -> Self {
+        let (color, color_view) = create_msaa_color(&account, size, format);
         Self {
-            color_view: create_msaa_color_view(device, size, format),
+            account,
+            color,
+            color_view,
             depth_view: create_depth_view(device, size),
             format,
             size,
@@ -47,9 +54,14 @@ impl FrameTargets {
         if size == self.size || size.0 == 0 || size.1 == 0 {
             return;
         }
-        self.color_view = create_msaa_color_view(device, size, self.format);
+        (self.color, self.color_view) = create_msaa_color(&self.account, size, self.format);
         self.depth_view = create_depth_view(device, size);
         self.size = size;
+    }
+
+    /// The multisampled colour target as Run memory: what Run's passes clear and draw into.
+    pub(crate) fn color(&self) -> &vermeer_passes::run::Memory {
+        &self.color
     }
 
     pub(crate) fn color_view(&self) -> &wgpu::TextureView {
@@ -80,14 +92,15 @@ fn create_depth_view(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureVi
 }
 
 /// Build the multisampled colour attachment the frame pass renders into,
-/// before resolving to the frame's (surface-format) target view. Re-created on
-/// resize; its format must match the surface so the resolve is valid.
-fn create_msaa_color_view(
-    device: &wgpu::Device,
+/// before resolving to the frame's (surface-format) target view, made through
+/// `account` and kept as Run memory too. Re-created on resize; its format must
+/// match the surface so the resolve is valid.
+fn create_msaa_color(
+    account: &vermeer_gpu::Account,
     size: (u32, u32),
     format: wgpu::TextureFormat,
-) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+) -> (vermeer_passes::run::Memory, wgpu::TextureView) {
+    let texture = account.texture(&wgpu::TextureDescriptor {
         label: Some("turbomap-msaa-color"),
         size: wgpu::Extent3d {
             width: size.0.max(1),
@@ -101,5 +114,6 @@ fn create_msaa_color_view(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (vermeer_passes::run::Memory::texture(texture), view)
 }

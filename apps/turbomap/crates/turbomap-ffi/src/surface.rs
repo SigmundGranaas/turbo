@@ -306,6 +306,14 @@ impl OnScreen {
             Err(e @ turbomap_core::error::RenderError::Upload(_)) => {
                 panic!("a queue refused an upload, which a queue never does: {e}")
             }
+            // The device has no room for the frame's memory now: as a non-finite camera, the frame is skipped.
+            Err(e @ turbomap_core::error::RenderError::Run { action: turbomap_core::error::Action::Retry, .. }) => {
+                log::warn!("turbomap: frame not drawn, and not presented: {e}");
+                return;
+            }
+            // A device lost, or a frame Run refused (the renderer's own fault): nothing to carry on with.
+            Err(e @ turbomap_core::error::RenderError::Run { .. }) => panic!("turbomap: {e}"),
+            Err(e @ turbomap_core::error::RenderError::Compiling) => panic!("turbomap: {e}, which only a browser is told (a native frame waits for its programs)")
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);

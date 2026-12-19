@@ -6,6 +6,9 @@
 //! `/tmp/turbomap-snapshot.png` so we can eyeball that the hillshade
 //! pipeline + raster basemap actually paint pixels to the target.
 
+// This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+vermeer_work_executor::carry!();
+
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;

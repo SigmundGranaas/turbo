@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 wgpu.workspace = true
 vermeer-gpu.workspace = true
+vermeer-passes.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 log.workspace = true
@@ -28,4 +29,5 @@ web-time.workspace = true
 half.workspace = true
 
 [dev-dependencies]
+vermeer-work-executor.workspace = true
 pollster.workspace = true

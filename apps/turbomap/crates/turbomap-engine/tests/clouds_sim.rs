@@ -14,6 +14,9 @@
 //!   positions and it must differ.
 #![cfg(feature = "gpu-tests")]
 
+// This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+vermeer_work_executor::carry!();
+
 mod common;
 
 use common::SyntheticResolver;

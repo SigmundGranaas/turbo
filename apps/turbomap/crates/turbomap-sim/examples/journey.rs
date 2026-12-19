@@ -5,6 +5,9 @@
 //! Usage: journey [--zoom-from Z] [--zoom-to Z] [--latency N]
 //!                [--size WxH] [--out-dir DIR]
 
+// This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+vermeer_work_executor::carry!();
+
 use std::time::Duration;
 
 use turbomap_core::MapOptions;

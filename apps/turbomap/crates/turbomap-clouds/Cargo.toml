@@ -16,6 +16,7 @@ bytemuck.workspace = true
 log.workspace = true
 
 [dev-dependencies]
+vermeer-work-executor.workspace = true
 # Reuse the headless software-GPU readback harness the golden suite uses,
 # so the demo renders deterministically without a window or a real GPU.
 turbomap-golden = { path = "../turbomap-golden" }

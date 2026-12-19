@@ -8,6 +8,9 @@
 //! Usage: cargo run -p turbomap-sim --example coldload_dump --release
 //! Writes target/sim-reports/coldload.png and prints the census to stderr.
 
+// This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+vermeer_work_executor::carry!();
+
 use std::collections::HashMap;
 
 use turbomap_engine::MapEngine;

@@ -6,6 +6,10 @@
 //! and is responsible for fetching tiles outside the renderer (pull-push
 //! pattern via [`Map::pending_tiles`] + ingest methods).
 
+// A test binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+#[cfg(test)]
+vermeer_work_executor::carry!();
+
 pub mod camera;
 pub mod capacity;
 pub mod dem;

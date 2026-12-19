@@ -63,8 +63,13 @@ uniffi = { version = "0.29", features = ["cli"] }
 egui = "0.36"
 egui-wgpu = { version = "0.36", features = ["winit"] }
 egui-winit = "0.36"
-# The device's timeline its host hands the map (SigmundGranaas/munch, private): what Run's frames will be drawn on.
-vermeer-gpu = { git = "https://github.com/SigmundGranaas/munch.git", rev = "b5802e30da13f374cfe30ff5043ba472ae063ab7" }
+# Run (SigmundGranaas/munch, private), the frame turbomap draws on: the device's timeline its host hands the map
+# (vermeer-gpu), the passes and their programs (vermeer-passes). A binary that makes a timeline and draws carries the
+# process's executor (vermeer-work-executor's `carry!`); the browser build connects its worker's (vermeer-work-browser).
+vermeer-gpu = { git = "https://github.com/SigmundGranaas/munch.git", rev = "0bd3292fc1b2d4580f99f113708b6cd5b2e7db10" }
+vermeer-passes = { git = "https://github.com/SigmundGranaas/munch.git", rev = "0bd3292fc1b2d4580f99f113708b6cd5b2e7db10" }
+vermeer-work-executor = { git = "https://github.com/SigmundGranaas/munch.git", rev = "0bd3292fc1b2d4580f99f113708b6cd5b2e7db10" }
+vermeer-work-browser = { git = "https://github.com/SigmundGranaas/munch.git", rev = "0bd3292fc1b2d4580f99f113708b6cd5b2e7db10" }
 
 # Workspace-level lints: match apps/tileserver's strict posture.
 [workspace.lints.rust]
@@ -76,5 +81,5 @@ all = { level = "warn", priority = -1 }
 # munch's forks of naga and wgpu-hal (its third_party/README.md): vermeer-gpu's submission wait is one of wgpu-hal's
 # changes. A [patch] applies only from the top workspace, so turbomap's names them here.
 [patch.crates-io]
-naga = { git = "https://github.com/SigmundGranaas/munch.git", rev = "b5802e30da13f374cfe30ff5043ba472ae063ab7" }
-wgpu-hal = { git = "https://github.com/SigmundGranaas/munch.git", rev = "b5802e30da13f374cfe30ff5043ba472ae063ab7" }
+naga = { git = "https://github.com/SigmundGranaas/munch.git", rev = "0bd3292fc1b2d4580f99f113708b6cd5b2e7db10" }
+wgpu-hal = { git = "https://github.com/SigmundGranaas/munch.git", rev = "0bd3292fc1b2d4580f99f113708b6cd5b2e7db10" }

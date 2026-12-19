@@ -70,8 +70,9 @@ impl Res {
 /// Where in the frame a pass runs. Ordered: earlier variants run first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FramePhase {
-    /// Encoder-level work before the frame pass: heightfield assembly,
-    /// AO accumulation. May use the encoder but not the frame attachments.
+    /// Work before the frame pass: heightfield assembly, AO accumulation (on
+    /// the encoder), and Run's passes that clear the frame's colour and draw
+    /// the sky on it, which the frame pass then draws over.
     BeforeFrame,
     /// Ground content inside the shared MSAA pass: sky, floor, tile layers,
     /// route tubes. Depth-tested world geometry.
@@ -155,7 +156,6 @@ pub(crate) struct MsaaAttachments<'a> {
     pub color_view: &'a wgpu::TextureView,
     pub resolve_target: &'a wgpu::TextureView,
     pub depth_view: &'a wgpu::TextureView,
-    pub clear: wgpu::Color,
 }
 
 /// A deferred draw contribution to the shared MSAA pass.
@@ -336,8 +336,9 @@ impl FrameGraph {
                 view: attachments.color_view,
                 resolve_target: Some(attachments.resolve_target),
                 depth_slice: None,
+                // Cleared, with the sky drawn on it, by Run's pass before this one (`render::run_passes`).
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(attachments.clear),
+                    load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Discard,
                 },
             })],

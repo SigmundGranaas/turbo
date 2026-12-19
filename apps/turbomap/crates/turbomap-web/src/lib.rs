@@ -32,6 +32,9 @@ use turbomap_scene::{LatLng, Scene, ScreenPoint};
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
+    // The work model's table, run on this worker's one thread: what the map's Run programs compile on. Before
+    // anything posts.
+    vermeer_work_browser::connect();
     // `console_log` would be nicer, but `log` → console isn't wired here yet;
     // wgpu's own errors already surface via the panic hook + GPU validation.
 }
@@ -290,6 +293,18 @@ impl TurboMap {
             }
             Err(e @ turbomap_core::error::RenderError::Upload(_)) => {
                 panic!("a queue refused an upload, which a queue never does: {e}")
+            }
+            // The device has no room for the frame's memory now: as a non-finite camera, the frame is skipped.
+            Err(e @ turbomap_core::error::RenderError::Run { action: turbomap_core::error::Action::Retry, .. }) => {
+                log::warn!("turbomap: frame not drawn, and not presented: {e}");
+                return;
+            }
+            // A device lost, or a frame Run refused (the renderer's own fault): nothing to carry on with.
+            Err(e @ turbomap_core::error::RenderError::Run { .. }) => panic!("turbomap: {e}"),
+            Err(e @ turbomap_core::error::RenderError::Compiling) => {
+                // Its programs compile on this worker's event loop, which a frame may not block: the next frame draws.
+                log::debug!("turbomap: {e}");
+                return;
             }
         }
         self.queue.submit([encoder.finish()]);

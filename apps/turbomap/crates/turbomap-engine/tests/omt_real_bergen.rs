@@ -10,6 +10,9 @@
 //! geometry* — the closest headless proxy for "does it look like a map".
 #![cfg(feature = "gpu-tests")]
 
+// This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+vermeer_work_executor::carry!();
+
 use std::sync::Arc;
 
 use turbomap_core::MapOptions;

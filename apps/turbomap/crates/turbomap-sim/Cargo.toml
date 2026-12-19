@@ -27,3 +27,4 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+vermeer-work-executor.workspace = true

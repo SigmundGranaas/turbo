@@ -41,6 +41,7 @@ turbomap-tiles-pmtiles = { path = "../turbomap-tiles-pmtiles" }
 crossbeam-channel.workspace = true
 
 [dev-dependencies]
+vermeer-work-executor.workspace = true
 tempfile = "3"
 # The golden harness supplies a headless GPU context, the offscreen
 # readback, and deterministic synthetic tile sources for tests + the

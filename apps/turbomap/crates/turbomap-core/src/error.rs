@@ -6,12 +6,18 @@ use thiserror::Error;
 pub enum MapError {
     #[error("wgpu: {0}")]
     Wgpu(String),
+    /// Run (munch) refused a program of the map's: a fault of the map's own shaders or manifests, said.
+    #[error("Run: {0}")]
+    Run(String),
 }
+
+/// What a Run fault says to do (munch's `vermeer_passes::Action`), for a host deciding about an undrawn frame.
+pub use vermeer_passes::Action;
 
 /// Why a frame was not drawn. The renderer reports it; the host decides
 /// what to do — a product's render loop may log and carry on, a test or an
 /// embedding app that treats it as a bug fails. Never decided silently here.
-#[derive(Debug, Error, Clone, Copy, PartialEq)]
+#[derive(Debug, Error, Clone, PartialEq)]
 pub enum RenderError {
     /// The camera produced a non-finite view: input guards let a NaN or an
     /// infinity through, or steep pitch/zoom maths degenerated. Nothing was
@@ -26,6 +32,21 @@ pub enum RenderError {
     /// The host refused an essential upload (see `crate::upload`).
     #[error("{0}")]
     Upload(#[from] crate::upload::UploadRefused),
+    /// Run refused or could not run the frame's passes (munch's `vermeer-passes`): `action` is what its fault says to
+    /// do (a device lost is Fatal, memory short is Retry, a refused declaration the renderer's Bug).
+    #[error("Run did not run the frame ({action:?}): {why}")]
+    Run { action: vermeer_passes::Action, why: String },
+    /// In a browser, the frame's programs are still compiling on the event loop: nothing was drawn, render again.
+    #[error("the frame's programs are still compiling: nothing was drawn, render the frame again")]
+    Compiling,
+}
+
+impl RenderError {
+    /// A Run fault, with what it says to do.
+    pub(crate) fn run(fault: impl Into<vermeer_passes::Fault>) -> Self {
+        let fault = fault.into();
+        RenderError::Run { action: fault.action(), why: fault.to_string() }
+    }
 }
 
 /// Why a [`crate::LatLngBounds`] could not be built or fitted.

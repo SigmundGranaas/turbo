@@ -6,6 +6,7 @@
 //! which pipeline to dispatch per layer, runs a single text pass after
 //! all geometry layers, and finally renders markers on top.
 
+pub(crate) mod run_passes;
 pub(crate) mod ao;
 pub(crate) mod cache;
 pub mod custom;

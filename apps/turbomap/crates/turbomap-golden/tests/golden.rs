@@ -2,6 +2,9 @@
 //! default workspace test lane (no GPU) skips them at compile time.
 #![cfg(feature = "gpu-tests")]
 
+// This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
+vermeer_work_executor::carry!();
+
 use std::path::PathBuf;
 
 use turbomap_golden::{assert_golden, headless, replay, GoldenConfig, Gpu, Trace};
@@ -42,6 +45,19 @@ fn run(name: &str, cfg: GoldenConfig) {
     let trace = load_trace(name);
     let img = replay(&trace, &gpu);
     assert_golden(name, &img, cfg);
+}
+
+/// A camera tilted to the pitch limit shows the horizon, and above it the analytic sky: the gradient from its
+/// horizon colour to its zenith, drawn first in the frame and painted over by the ground below.
+#[test]
+fn golden_sky_horizon() {
+    run(
+        "sky-horizon",
+        GoldenConfig {
+            max_channel_diff: 3,
+            max_outlier_frac: 0.001,
+        },
+    );
 }
 
 #[test]
