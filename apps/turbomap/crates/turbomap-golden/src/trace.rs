@@ -32,6 +32,8 @@ pub enum SourceSpec {
     Parchment,
     /// Gaussian Terrain-RGB DEM peaked on Bergen.
     GaussianBergen,
+    /// A narrow, steep Gaussian peak on Bergen: relief that occludes and shadows.
+    GaussianPeak,
 }
 
 impl SourceSpec {
@@ -39,6 +41,7 @@ impl SourceSpec {
         match self {
             SourceSpec::Parchment => Arc::new(ParchmentBasemap),
             SourceSpec::GaussianBergen => Arc::new(GaussianTerrainSource::bergen()),
+            SourceSpec::GaussianPeak => Arc::new(GaussianTerrainSource::peak()),
         }
     }
 }

@@ -73,6 +73,19 @@ fn golden_terrain_tilted() {
     );
 }
 
+/// A steep peak under a tilted camera: the relief's cast shadows and the ambient occlusion at its foot, where the
+/// slopes hide part of the sky. Held tight: the occlusion moves half the picture by at most 9 levels.
+#[test]
+fn golden_terrain_peak() {
+    run(
+        "terrain-peak",
+        GoldenConfig {
+            max_channel_diff: 2,
+            max_outlier_frac: 0.001,
+        },
+    );
+}
+
 #[test]
 fn golden_raster_parchment() {
     // Flat colour — essentially driver-independent, so hold it tight.

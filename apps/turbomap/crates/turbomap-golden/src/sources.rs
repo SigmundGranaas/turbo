@@ -91,6 +91,17 @@ impl GaussianTerrainSource {
             sigma_deg: 0.6,
         }
     }
+
+    /// A narrow, steep peak at the same place (1,500 m over a sigma of 0.02 degrees): slopes that occlude the sky at
+    /// their foot and cast long shadows, which the smooth `bergen` relief does not.
+    pub fn peak() -> Self {
+        Self {
+            peak_lng: 5.32,
+            peak_lat: 60.39,
+            peak_height_m: 1500.0,
+            sigma_deg: 0.02,
+        }
+    }
 }
 
 impl TileSource for GaussianTerrainSource {
