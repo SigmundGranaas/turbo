@@ -114,7 +114,7 @@ fn parse_args() -> Args {
 fn render_scene(args: &Args, scene: Scene, resolver: Box<dyn SourceResolver>) -> Img {
     let gpu = headless().expect("no wgpu adapter");
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (args.width, args.height),

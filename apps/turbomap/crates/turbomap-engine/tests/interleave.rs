@@ -110,7 +110,7 @@ fn ir_order_is_the_composited_order_across_kinds() {
 
     let (width, height) = (512, 384);
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),

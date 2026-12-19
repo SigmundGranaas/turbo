@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 pub struct GpuContext {
+    /// The device's timeline: one a device, made where the device is opened, and what the map is drawn on.
+    pub timeline: vermeer_gpu::Timeline,
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
     pub adapter_name: String,
@@ -60,7 +62,10 @@ pub fn headless() -> Option<GpuContext> {
         trace: wgpu::Trace::Off,
     }))
     .ok()?;
+    let timeline = vermeer_gpu::Timeline::new(device.clone(), queue.clone());
+
     Some(GpuContext {
+        timeline,
         device: Arc::new(device),
         queue: Arc::new(queue),
         adapter_name,

@@ -1314,14 +1314,17 @@ struct ShadowKey {
 }
 
 impl Map {
+    /// A map drawn on `timeline`, the device's timeline its host made (one a device, the host's: what it submits by
+    /// and waits on).
     pub fn new(
-        device: Arc<wgpu::Device>,
+        timeline: vermeer_gpu::Timeline,
         queue: crate::upload::UploadQueue,
         surface_format: wgpu::TextureFormat,
         initial_size: (u32, u32),
         initial_camera: Camera,
         options: MapOptions,
     ) -> Result<Self, MapError> {
+        let device = Arc::new(timeline.device().clone());
         let renderer = Renderer::new(&device, &queue, surface_format, initial_size);
         // Every pipeline draws inside the one frame pass, whose MSAA colour
         // target matches the surface format and resolves straight to it.
@@ -4843,9 +4846,10 @@ mod render_error_tests {
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .expect("device");
+        let uploads = crate::upload::UploadQueue::new(queue.get_timestamp_period());
         let mut map = Map::new(
-            Arc::new(device),
-            crate::upload::UploadQueue::new(queue.get_timestamp_period()),
+            vermeer_gpu::Timeline::new(device, queue.clone()),
+            uploads,
             wgpu::TextureFormat::Rgba8UnormSrgb,
             (64, 64),
             Camera::new(

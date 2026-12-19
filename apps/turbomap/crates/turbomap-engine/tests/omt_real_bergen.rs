@@ -51,7 +51,7 @@ fn real_bergen_renders_like_a_basemap() {
     // Logical viewport 640x440, physical 1280x880.
     let (width, height) = (1280, 880);
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),

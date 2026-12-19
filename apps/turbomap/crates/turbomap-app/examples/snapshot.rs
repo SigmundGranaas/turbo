@@ -322,8 +322,10 @@ fn main() {
     });
     let target_view = target.create_view(&Default::default());
 
+    let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue));
+
     let mut map = Map::new(
-        device.clone(),
+        timeline,
         turbomap_core::upload::UploadQueue::new(queue.get_timestamp_period()),
         target_format,
         (WIDTH, HEIGHT),

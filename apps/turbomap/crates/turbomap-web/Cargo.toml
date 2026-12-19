@@ -27,6 +27,7 @@ turbomap-scene = { path = "../turbomap-scene" }
 # fallback so a non-WebGPU browser at least attempts to run (degraded — the
 # advanced terrain/water/cloud shaders may exceed WebGL2; WebGPU is the target).
 wgpu = { workspace = true, features = ["webgl"] }
+vermeer-gpu.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

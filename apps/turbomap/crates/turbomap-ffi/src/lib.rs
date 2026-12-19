@@ -163,7 +163,7 @@ impl TurboMap {
         let gpu = offscreen::headless()
             .ok_or_else(|| FfiError::NoAdapter("no wgpu adapter available".into()))?;
         let engine = TurbomapEngine::new(
-            gpu.device.clone(),
+            gpu.timeline.clone(),
             turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
             offscreen::TARGET_FORMAT,
             (width, height),

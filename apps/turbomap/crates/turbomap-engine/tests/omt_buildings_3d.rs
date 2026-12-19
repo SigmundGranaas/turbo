@@ -59,7 +59,7 @@ fn buildings_extrude_under_a_tilted_camera() {
     camera.pitch_deg = 55.0; // tilt so the extrusions stand up
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),

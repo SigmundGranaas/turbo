@@ -393,7 +393,7 @@ impl ApplicationHandler for TurbomapApp {
         // (`HostDrivenResolver`); THIS app fetches the bytes (see
         // `map_host.rs`) and pushes them back via `ingest_*`.
         let mut engine = TurbomapEngine::new(
-            gpu.device.clone(),
+            gpu.timeline.clone(),
             turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
             gpu.surface_format,
             render_surface.size(),
@@ -625,7 +625,6 @@ impl ApplicationHandler for TurbomapApp {
                     KeyEvent {
                         physical_key: PhysicalKey::Code(code),
                         state: ElementState::Pressed,
-                        repeat: _,
                         ..
                     },
                 ..

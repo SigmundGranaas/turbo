@@ -40,7 +40,7 @@ fn flow_scene(kind: &str) -> Scene {
 
 fn engine(gpu: &Gpu, size: (u32, u32)) -> TurbomapEngine {
     TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         size,

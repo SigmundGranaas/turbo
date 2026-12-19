@@ -63,6 +63,8 @@ uniffi = { version = "0.29", features = ["cli"] }
 egui = "0.36"
 egui-wgpu = { version = "0.36", features = ["winit"] }
 egui-winit = "0.36"
+# The device's timeline its host hands the map (SigmundGranaas/munch, private): what Run's frames will be drawn on.
+vermeer-gpu = { git = "https://github.com/SigmundGranaas/munch.git", rev = "b5802e30da13f374cfe30ff5043ba472ae063ab7" }
 
 # Workspace-level lints: match apps/tileserver's strict posture.
 [workspace.lints.rust]
@@ -70,3 +72,9 @@ unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# munch's forks of naga and wgpu-hal (its third_party/README.md): vermeer-gpu's submission wait is one of wgpu-hal's
+# changes. A [patch] applies only from the top workspace, so turbomap's names them here.
+[patch.crates-io]
+naga = { git = "https://github.com/SigmundGranaas/munch.git", rev = "b5802e30da13f374cfe30ff5043ba472ae063ab7" }
+wgpu-hal = { git = "https://github.com/SigmundGranaas/munch.git", rev = "b5802e30da13f374cfe30ff5043ba472ae063ab7" }

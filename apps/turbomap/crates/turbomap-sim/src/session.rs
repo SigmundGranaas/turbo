@@ -388,7 +388,7 @@ impl Sim {
     pub fn new(width: u32, height: u32, camera: CameraState, options: MapOptions) -> Option<Self> {
         let gpu = turbomap_golden::headless()?;
         let engine = TurbomapEngine::new(
-            gpu.device.clone(),
+            gpu.timeline.clone(),
             turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
             turbomap_golden::TARGET_FORMAT,
             (width, height),

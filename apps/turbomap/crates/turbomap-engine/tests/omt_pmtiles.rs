@@ -379,7 +379,7 @@ fn bundled_pmtiles_scene_is_fully_offline_via_the_production_resolver() {
 
     let (width, height) = (512, 384);
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -496,7 +496,7 @@ fn a_chained_source_renders_offline_and_surfaces_detail_to_the_host() {
 
     let (width, height) = (512, 384);
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -585,7 +585,7 @@ fn omt_schema_renders_from_a_pmtiles_archive() {
 
     let (width, height) = (512, 384);
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),

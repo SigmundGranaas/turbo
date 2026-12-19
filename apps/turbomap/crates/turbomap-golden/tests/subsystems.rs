@@ -38,7 +38,7 @@ fn populated_map(gpu: &turbomap_golden::Gpu) -> Map {
         9.0,
     );
     let mut map = Map::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         turbomap_golden::TARGET_FORMAT,
         (256, 256),

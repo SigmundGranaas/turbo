@@ -101,7 +101,7 @@ pub fn replay_as(trace: &Trace, gpu: &Gpu, format: wgpu::TextureFormat) -> RgbaI
     .with_bearing(trace.camera.bearing);
 
     let mut map = Map::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         format,
         (trace.width, trace.height),
@@ -232,7 +232,7 @@ pub fn replay_with_budget(
     .with_pitch(trace.camera.pitch)
     .with_bearing(trace.camera.bearing);
     let mut map = Map::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (trace.width, trace.height),

@@ -151,8 +151,10 @@ impl TurboMap {
             pitch_deg: 0.0,
             bearing_deg: 0.0,
         };
+        // The device's timeline: one a device, made here where the device is opened; the map is drawn on it.
+        let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue));
         let engine = TurbomapEngine::new(
-            device.clone(),
+            timeline,
             turbomap_core::upload::UploadQueue::new(queue.get_timestamp_period()),
             render_format,
             (config.width, config.height),

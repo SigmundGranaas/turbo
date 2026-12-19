@@ -26,7 +26,7 @@ fn engine() -> Option<TurbomapEngine> {
     };
     Some(
         TurbomapEngine::new(
-            gpu.device.clone(),
+            gpu.timeline.clone(),
             turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
             TARGET_FORMAT,
             (1024, 768),

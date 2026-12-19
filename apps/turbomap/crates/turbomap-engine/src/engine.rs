@@ -85,11 +85,11 @@ pub struct TurbomapEngine {
 pub type CustomLayerFactory = Box<dyn Fn(&CustomLayerInit) -> Box<dyn CustomLayer> + Send + Sync>;
 
 impl TurbomapEngine {
-    /// Build an engine over a host-provided GPU context. `resolver` maps
+    /// Build an engine on the host's device timeline (`turbomap_core::Map::new`). `resolver` maps
     /// the scene's declarative sources to concrete tile sources.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        device: Arc<wgpu::Device>,
+        timeline: vermeer_gpu::Timeline,
         uploads: turbomap_core::upload::UploadQueue,
         surface_format: wgpu::TextureFormat,
         size: (u32, u32),
@@ -101,10 +101,10 @@ impl TurbomapEngine {
         // decodes inline under the apply budget, so takes none.
         #[cfg(not(target_arch = "wasm32"))] decode: Arc<dyn turbomap_core::work::Executor>,
     ) -> Result<Self, MapError> {
-        let max_texture_size = device.limits().max_texture_dimension_2d;
+        let max_texture_size = timeline.device().limits().max_texture_dimension_2d;
         let pixel_ratio = options.pixel_ratio.max(0.5);
         let map = Map::new(
-            device,
+            timeline,
             uploads,
             surface_format,
             size,
@@ -639,7 +639,7 @@ impl TurbomapEngine {
 
     /// [`fling`](Self::fling) released at `at` on the clock the map is ticked
     /// with — for an embedder whose frames run on a clock of their own.
-    pub fn fling_at(&mut self, velocity_px: (f64, f64), at: std::time::Instant) {
+    pub fn fling_at(&mut self, velocity_px: (f64, f64), at: web_time::Instant) {
         self.map.fling_at(velocity_px, at);
     }
 

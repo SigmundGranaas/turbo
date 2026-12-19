@@ -25,7 +25,7 @@ fn fling_glides_the_camera_then_settles() {
     };
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (1024, 768),
@@ -92,7 +92,7 @@ fn fit_and_fly_to_bounds_land_on_the_fit_for_the_current_viewport() {
     };
     let make = || {
         TurbomapEngine::new(
-            gpu.device.clone(),
+            gpu.timeline.clone(),
             turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
             TARGET_FORMAT,
             (1024, 768),

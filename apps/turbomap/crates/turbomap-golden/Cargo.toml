@@ -19,6 +19,7 @@ gpu-tests = []
 
 [dependencies]
 turbomap-core = { path = "../turbomap-core" }
+vermeer-gpu.workspace = true
 turbomap-scene = { path = "../turbomap-scene" }
 wgpu.workspace = true
 image.workspace = true

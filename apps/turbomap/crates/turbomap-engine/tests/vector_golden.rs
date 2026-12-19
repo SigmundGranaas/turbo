@@ -101,7 +101,7 @@ fn full_overlay_set_renders_as(format: wgpu::TextureFormat) {
 
     let (width, height) = (512, 384);
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         format,
         (width, height),
@@ -195,7 +195,7 @@ fn line_width_is_pixel_constant_across_zoom() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (w, h),
@@ -312,7 +312,7 @@ fn msaa_smooths_polygon_fill_edges() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -414,7 +414,7 @@ fn dashed_line_renders_with_gaps() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (w, h),
@@ -551,7 +551,7 @@ fn label_importance_ranking_wins_collisions() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -687,7 +687,7 @@ fn data_driven_match_width_builds_road_hierarchy() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -852,7 +852,7 @@ fn symbol_halo_keeps_labels_readable_over_busy_lines_as(format: wgpu::TextureFor
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         format,
         (width, height),
@@ -972,7 +972,7 @@ fn cjk_labels_render_via_fallback_font() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -1089,7 +1089,7 @@ fn complex_scripts_render_with_shaping_and_bidi() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -1214,7 +1214,7 @@ fn road_name_follows_the_centerline() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -1382,7 +1382,7 @@ fn icons_and_route_shields_render() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -1512,7 +1512,7 @@ fn symbol_labels_render_over_raster() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -1621,7 +1621,7 @@ fn data_driven_match_colour_styles_lines_by_property() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -1709,7 +1709,7 @@ fn geojson_fill_renders_over_raster() {
     });
 
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
@@ -1763,7 +1763,7 @@ fn geojson_line_renders_over_raster() {
 
     let (width, height) = (512, 384);
     let mut engine = TurbomapEngine::new(
-        gpu.device.clone(),
+        gpu.timeline.clone(),
         turbomap_core::upload::UploadQueue::new(gpu.queue.get_timestamp_period()),
         TARGET_FORMAT,
         (width, height),
