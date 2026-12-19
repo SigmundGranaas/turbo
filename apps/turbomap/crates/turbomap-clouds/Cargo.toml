@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 wgpu.workspace = true
+vermeer-gpu.workspace = true
+vermeer-passes.workspace = true
 bytemuck.workspace = true
 log.workspace = true
 

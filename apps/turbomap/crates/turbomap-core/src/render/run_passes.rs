@@ -58,6 +58,8 @@ const SHAPES: usize = 12;
 pub(crate) struct RunPasses {
     programs: Programs,
     pool: Pool,
+    /// The colour target's format: what a buffer drawn and laid over it is made in.
+    format: wgpu::TextureFormat,
     shapes: HashMap<u64, (Made, u64)>,
     frames: u64,
 }
@@ -102,7 +104,7 @@ impl RunPasses {
         ];
         let programs = Programs::with_draws(timeline, Vec::new(), draws).map_err(|e| MapError::Run(e.to_string()))?;
         let pool = Pool::new(&programs);
-        Ok(Self { programs, pool, shapes: HashMap::new(), frames: 0 })
+        Ok(Self { programs, pool, format, shapes: HashMap::new(), frames: 0 })
     }
 
     /// **The frame's start and its ground, run now**: `colour` (the multisampled target) cleared to `clear`, the sky
@@ -150,7 +152,7 @@ impl RunPasses {
             let depth = Some(targets.depth(&mut frame)?);
             frame.draw(FLOOR, colour, depth, vec![(0, Bind::Uniform(bytemuck::bytes_of(globals).to_vec()))], triangle()).map_err(RenderError::run)?;
         }
-        draw_ground(&mut frame, &mut targets, ground, fields, custom, custom_depth)?;
+        draw_ground(&mut frame, self.format, &mut targets, ground, fields, custom, custom_depth)?;
         wanted.push(targets.colour);
         wanted.extend(targets.depth);
         self.run(frame, &wanted)
@@ -205,14 +207,13 @@ impl RunPasses {
 
 /// `format` as a draw program's manifest names it: the surface formats a map draws into.
 pub(crate) fn manifest_format(format: wgpu::TextureFormat) -> Result<&'static str, MapError> {
-    Ok(match format {
-        wgpu::TextureFormat::Rgba8UnormSrgb => "rgba8unorm-srgb",
-        wgpu::TextureFormat::Bgra8UnormSrgb => "bgra8unorm-srgb",
-        wgpu::TextureFormat::Rgba8Unorm => "rgba8unorm",
-        wgpu::TextureFormat::Bgra8Unorm => "bgra8unorm",
-        wgpu::TextureFormat::Rgba16Float => "rgba16float",
-        other => return Err(MapError::Run(format!("a map draws into an 8-bit sRGB surface or a 16-bit float one, not {other:?}"))),
-    })
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Rgba8UnormSrgb | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Bgra8Unorm | F::Rgba16Float => {
+            Ok(vermeer_passes::program::target_name(format).unwrap_or_else(|| panic!("Run draws into every surface format; not {format:?}")))
+        }
+        other => Err(MapError::Run(format!("a map draws into an 8-bit sRGB surface or a 16-bit float one, not {other:?}"))),
+    }
 }
 
 /// **One draw of the ground, on Run**, in the style's painter's order: what each kind's `prepare` made of the frame.
@@ -228,6 +229,8 @@ pub(crate) enum GroundDraw {
     Custom { layer: usize, first_program: usize },
     /// The frame's icons or labels.
     Sprites(Sprites),
+    /// The weather clouds, drawn as `params` say (`Fields::clouds`).
+    Clouds { params: turbomap_clouds::CloudParams },
 }
 
 /// **Screen-space quads read from storage**, sampling an atlas: the frame's icons ([`ICONS`]) or glyphs ([`TEXT`]).
@@ -247,6 +250,8 @@ pub(crate) struct Fields<'a> {
     pub(crate) placeholder_dem: &'a Memory,
     pub(crate) heights: &'a Memory,
     pub(crate) ao: &'a Memory,
+    /// The clouds' scene and where its programs start among Run's, when the map has clouds.
+    pub(crate) clouds: Option<(&'a turbomap_clouds::CloudScene, usize)>,
 }
 
 /// The ground's targets as the frame draws on: the colour's latest result, and the depth's once a draw has cleared it.
@@ -296,8 +301,10 @@ impl CustomDraw<'_> {
 }
 
 /// The draws of `ground` on `frame`, in order, over `targets`.
+#[allow(clippy::too_many_arguments)]
 fn draw_ground(
     frame: &mut Frame,
+    format: wgpu::TextureFormat,
     targets: &mut Targets,
     ground: Vec<GroundDraw>,
     fields: &Fields<'_>,
@@ -390,6 +397,11 @@ fn draw_ground(
                 let binds = vec![(0, Bind::Uniform(block)), (1, Bind::Read(atlas)), (3, Bind::Read(instances))];
                 let colour = targets.colour(frame)?;
                 frame.draw(program, colour, None, binds, calls).map_err(run)?;
+            }
+            GroundDraw::Clouds { params } => {
+                let (scene, first) = fields.clouds.expect("a clouds draw comes from a map with clouds");
+                // Half resolution: the march is the cost.
+                targets.colour = scene.overlay(frame, first, targets.colour, format, &params, 2).map_err(run)?;
             }
             GroundDraw::Custom { layer, first_program } => {
                 let mut draw = CustomDraw { frame, targets, first: first_program, depth: custom_depth(layer) };

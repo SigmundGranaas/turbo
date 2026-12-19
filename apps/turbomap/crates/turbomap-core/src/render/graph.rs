@@ -15,19 +15,13 @@
 //! * **Pass isolation.** Any pass can be disabled at runtime by name
 //!   ([`PassMask`]) — render just the terrain, kill the sky, drop one layer —
 //!   which is the debug story for evaluating subsystems one by one.
-//! * **The single-MSAA-pass invariant is structural.** On tile-based mobile
-//!   GPUs every render pass costs a full framebuffer load/store, so all
-//!   ground + overlay draw contributions MUST share one wgpu render pass.
-//!   The graph owns that pass ([`FrameGraph::run_msaa`]); contributions get a
-//!   `&mut wgpu::RenderPass` and *cannot* begin their own. Composite passes
-//!   (clouds) that legitimately need another pass are a different phase, and
-//!   the extra cost is visible per-pass in the report.
+//! * **Every draw is Run's.** The ground, the overlays and the clouds are
+//!   draws of one Run frame (`run_passes`), declared here in the order the
+//!   map builds it (`FrameGraph::declare`); the graph's one wgpu pass
+//!   resolves Run's multisampled colour to the target (`FrameGraph::resolve`).
 //!
-//! Scheduling: phases run in declaration order ([`FramePhase`] is ordered);
-//! within the shared MSAA pass, GroundMsaa contributions run before
-//! OverlayMsaa. Within a phase, registration order is preserved — a map is a
-//! painter's algorithm, and painter's order (sky → ground → overlays) is
-//! semantic, not incidental. The reads/writes declarations are validated
+//! Scheduling: painter's order (sky → ground → overlays → clouds) is the
+//! order the map builds Run's frame in — semantic, not incidental. The reads/writes declarations are validated
 //! (every read must be produced this frame or be a persistent resource), so a
 //! mis-ordered registration fails loudly in tests instead of rendering wrong.
 
@@ -77,13 +71,9 @@ pub enum FramePhase {
     /// Ground content inside the shared MSAA pass: sky, floor, tile layers,
     /// route tubes. Depth-tested world geometry.
     GroundMsaa,
-    /// Screen-space overlays inside the shared MSAA pass: icons, labels,
-    /// markers. Drawn after all ground content.
+    /// Screen-space overlays: icons, labels, markers, then the clouds over
+    /// them. Drawn after all ground content.
     OverlayMsaa,
-    /// Encoder-level work after the frame pass resolves, compositing onto the
-    /// resolved target (clouds). Each composite pass is an extra fullscreen
-    /// pass — the expensive kind — which is why it's a separate, visible phase.
-    Composite,
 }
 
 /// The declarative description of a pass: its identity and data flow.
@@ -159,7 +149,7 @@ struct Executed {
 }
 
 /// Per-frame graph. Built fresh in `Map::render`; immediate passes
-/// ([`Self::run_now`], [`Self::run_encoder`]) execute as they're registered,
+/// ([`Self::run_now`]) execute as they're registered,
 /// the frame's draws are declared ([`Self::declare`]) as Run's frame is built
 /// (`run_passes`), and [`Self::resolve`] resolves Run's multisampled colour
 /// to the target. Declarative bookkeeping (timing, mask, validation) is
@@ -229,10 +219,7 @@ impl FrameGraph {
         desc: &'static PassDesc,
         f: impl FnOnce() -> R,
     ) -> Option<R> {
-        debug_assert!(matches!(
-            desc.phase,
-            FramePhase::BeforeFrame | FramePhase::Composite
-        ));
+        debug_assert!(matches!(desc.phase, FramePhase::BeforeFrame));
         if !self.mask.enabled(desc.name, None) {
             self.record(desc, None, Duration::ZERO, true);
             return None;
@@ -241,27 +228,6 @@ impl FrameGraph {
         let r = f();
         self.record(desc, None, t0.elapsed(), false);
         Some(r)
-    }
-
-    /// Run an encoder-level pass immediately (its own wgpu pass(es), outside
-    /// the shared MSAA pass): AO accumulation, cloud composite.
-    pub(crate) fn run_encoder(
-        &mut self,
-        desc: &'static PassDesc,
-        encoder: &mut wgpu::CommandEncoder,
-        f: impl FnOnce(&mut wgpu::CommandEncoder),
-    ) {
-        debug_assert!(matches!(
-            desc.phase,
-            FramePhase::BeforeFrame | FramePhase::Composite
-        ));
-        if !self.mask.enabled(desc.name, None) {
-            self.record(desc, None, Duration::ZERO, true);
-            return;
-        }
-        let t0 = Instant::now();
-        f(encoder);
-        self.record(desc, None, t0.elapsed(), false);
     }
 
     /// **The frame's multisampled colour, drawn by Run, resolved to `target`**: a pass that draws nothing.

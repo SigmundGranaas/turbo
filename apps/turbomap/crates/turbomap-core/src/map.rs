@@ -73,11 +73,13 @@ use crate::{
 pub use crate::render::terrain::TerrainOptions as PublicTerrainOptions;
 pub use turbomap_clouds::{CloudParams, RadarFrame};
 
-/// The procedural weather-cloud overlay, drawn after the map's frame
-/// pass. Holds the GPU pipeline state plus the current per-frame
-/// parameters (animation clock + A→B radar crossfade) the host updates.
+/// The procedural weather-cloud overlay, drawn last in the map's Run frame,
+/// over everything else. Holds its memory, where its programs start among
+/// Run's, plus the current per-frame parameters (animation clock + A→B radar
+/// crossfade) the host updates.
 struct CloudOverlay {
     scene: turbomap_clouds::CloudScene,
+    first_program: usize,
     params: CloudParams,
     /// Radar grid dimensions the two data textures were allocated for.
     grid: (u32, u32),
@@ -1123,7 +1125,6 @@ pub struct Map {
     tiles: vermeer_gpu::Account,
     /// The layers' per-frame storage (instances, tile blocks, the route mesh), read by Run's ground.
     buffers: vermeer_gpu::Account,
-    device: Arc<wgpu::Device>,
     queue: crate::upload::UploadQueue,
     surface_format: wgpu::TextureFormat,
     viewport_px: (u32, u32),
@@ -1380,7 +1381,6 @@ impl Map {
         Ok(Self {
             tiles,
             buffers,
-            device,
             queue,
             surface_format,
             viewport_px: initial_size,
@@ -1584,17 +1584,21 @@ impl Map {
                 return;
             }
         }
-        let scene = turbomap_clouds::CloudScene::new(
-            &self.device,
-            &self.queue,
-            self.surface_format,
-            grid_w,
-            grid_h,
-        );
-        // Preserve any geo box across a grid-size rebuild so world-lock sticks.
+        let scene = turbomap_clouds::CloudScene::new(&self.buffers, &self.queue, grid_w, grid_h);
+        // Preserve any geo box across a grid-size rebuild so world-lock sticks; the programs are made once.
         let radar_geo = self.atmosphere.clouds.as_ref().and_then(|c| c.radar_geo);
+        let first_program = match &self.atmosphere.clouds {
+            Some(c) => c.first_program,
+            None => {
+                // The clouds' programs are this crate's own: one Run refuses is a bug, said.
+                let programs = turbomap_clouds::CloudScene::programs(self.surface_format, crate::render::MSAA_SAMPLES)
+                    .unwrap_or_else(|e| panic!("the clouds' programs: {e}"));
+                self.renderer.run.add_custom(programs).unwrap_or_else(|e| panic!("the clouds' programs: {e}"))
+            }
+        };
         self.atmosphere.clouds = Some(CloudOverlay {
             scene,
+            first_program,
             params: CloudParams::default(),
             grid: (grid_w, grid_h),
             enabled: true,
@@ -3748,9 +3752,9 @@ impl Map {
     };
     const PASS_CLOUDS: PassDesc = PassDesc {
         name: "clouds",
-        phase: FramePhase::Composite,
-        reads: &[Res::FrameTarget],
-        writes: &[Res::FrameTarget],
+        phase: FramePhase::OverlayMsaa,
+        reads: &[],
+        writes: &[Res::ColorMsaa],
     };
 
     /// **Draw the frame into `target`, then hand every recorded upload to
@@ -3784,7 +3788,12 @@ impl Map {
         let Renderer { run, targets, .. } = &mut self.renderer;
         let shadow = &self.terrain.shadow_map;
         let ao = start.ao.as_ref().map(|params| (&shadow.ao, &shadow.height, params));
-        let fields = crate::render::run_passes::Fields { placeholder_dem: &self.terrain.shared.placeholder, heights: &shadow.height, ao: &shadow.ao };
+        let fields = crate::render::run_passes::Fields {
+            placeholder_dem: &self.terrain.shared.placeholder,
+            heights: &shadow.height,
+            ao: &shadow.ao,
+            clouds: self.atmosphere.clouds.as_ref().map(|c| (&c.scene, c.first_program)),
+        };
         let layers = &self.basemap.layers;
         let mut custom = |layer: usize, draw: &mut crate::render::run_passes::CustomDraw<'_>| match &layers[layer] {
             LayerEntry::Custom(c) => c.layer.draw(draw),
@@ -3857,10 +3866,8 @@ impl Map {
         // The frame is a FRAME GRAPH (slice D1, architecture §III.3): every
         // piece of GPU work is a named pass with a phase and declared reads/
         // writes (see the `PASS_*` descriptors above). BeforeFrame passes run
-        // at encoder level, all Ground+Overlay contributions share exactly
-        // ONE MSAA render pass (on tile-based mobile GPUs every extra pass
-        // costs a full framebuffer load/store — the graph makes that rule
-        // structural), and Composite passes run over the resolved target.
+        // first, then every Ground and Overlay draw (the clouds last) is a
+        // draw of Run's frame, resolved to the target by the graph's one pass.
         // Per-pass CPU timings land in `FrameMetrics::passes`; any pass can
         // be disabled by name for isolation debugging (`set_pass_enabled`).
         //
@@ -4230,13 +4237,90 @@ impl Map {
                 }
             }
         }
-        let start = RunStart {
+        let mut start = RunStart {
             ao: ao_bake,
             clear,
             sky: frame.sky_globals.filter(|_| graph.run_now(&Self::PASS_SKY, || ()).is_some()),
             floor: frame.floor_globals.filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some()),
             ground,
         };
+        // Weather clouds: fullscreen and depth-less, drawn last in Run's frame (over the labels and pins), so before
+        // the resolve.
+        let clouds_started = Instant::now();
+        let cam = self.cam.camera;
+        let (vw, vh) = (self.viewport_px.0 as f64, self.viewport_px.1 as f64);
+        let viewport_px = self.viewport_px;
+        if let Some(c) = &mut self.atmosphere.clouds {
+            if c.enabled && graph.declare(&Self::PASS_CLOUDS, None) {
+                c.params.resolution = [vw as f32, vh as f32];
+                // World-lock: map each screen pixel into the radar's geo box so
+                // the clouds pan + zoom with the terrain. Sample the real camera
+                // projection at three viewport corners (exact for top-down,
+                // bearing/inset-correct via `pixel_to_world`) → screen-uv→field-uv
+                // affine. No geo box yet → identity (screen-locked legacy look).
+                match c.radar_geo {
+                    Some((min, max)) => {
+                        let (o, dx, dy) = cloud_field_affine(cam, (vw, vh), min, max);
+                        c.params.field_uv_origin = o;
+                        c.params.field_uv_dx = dx;
+                        c.params.field_uv_dy = dy;
+
+                        // Pitch-3D camera-ray parallax: feed the real camera ray
+                        // so the march rakes through the world-locked volume and
+                        // reveals the puff sides. WIRED but GATED OFF — validated
+                        // via the desktop debug scene (turbomap-app snapshot,
+                        // `CLOUD_DEBUG_VIEW=light --pitch 25/45`) that the
+                        // camera-ray branch of `render_volume` collapses the
+                        // lighting/shadow contrast at moderate tilt: the Light AOV
+                        // goes near-uniform pale and the final composite washes to
+                        // flat white — worse than the flat look it replaces. The
+                        // parallax *shift* itself is sane (bounded, zero at pitch
+                        // 0); the bug is in the camera-ray lighting integration.
+                        // Until that's fixed, the flat top-down field stays
+                        // world-locked under tilt (clouds pan/zoom correctly, just
+                        // no side-reveal). Flip to `true` to re-enable.
+                        const ENABLE_CAMERA_RAY: bool = true;
+                        if ENABLE_CAMERA_RAY && cam.pitch_deg > 0.5 {
+                            let sx = (max.x - min.x).abs().max(1e-12);
+                            let sy = (max.y - min.y).abs().max(1e-12);
+                            c.params.world_to_field = [(1.0 / sx) as f32, (1.0 / sy) as f32];
+                            // Slab altitude in world (mercator) units, scaled to
+                            // the box so the parallax magnitude is zoom-stable:
+                            // ~`CLOUD_SLAB_FRAC` of the box gives a few-puff rake
+                            // at a moderate tilt.
+                            c.params.cloud_alt_base = 0.0;
+                            c.params.cloud_alt_top = (CLOUD_SLAB_FRAC * sy) as f32;
+                            let vp = cam.view_projection_matrix(viewport_px);
+                            let inv = glam::Mat4::from_cols_array_2d(&vp)
+                                .inverse()
+                                .to_cols_array_2d();
+                            // Guard the inverse: a degenerate VP → NaN → the
+                            // cloud raymarch would hang the driver. Fall back to
+                            // the world-locked flat field (no camera ray).
+                            if crate::render::mat4_is_finite(&inv) {
+                                c.params.inv_view_proj = inv;
+                                c.params.use_camera_ray = true;
+                            } else {
+                                c.params.use_camera_ray = false;
+                            }
+                        } else {
+                            c.params.use_camera_ray = false;
+                        }
+                    }
+                    None => {
+                        c.params.field_uv_origin = [0.0, 0.0];
+                        c.params.field_uv_dx = [1.0, 0.0];
+                        c.params.field_uv_dy = [0.0, 1.0];
+                        c.params.use_camera_ray = false;
+                    }
+                }
+
+                // Half-res cloud buffer: the volumetric march is the cost
+                // (`CloudScene::overlay`).
+                start.ground.push(GroundDraw::Clouds { params: c.params });
+            }
+        }
+        let clouds_time = clouds_started.elapsed();
         let pass_started = Instant::now();
         if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
             ts.scope_begin("frame-pass", encoder);
@@ -4247,100 +4331,9 @@ impl Map {
         }
         let pass_time = pass_started.elapsed();
 
-        // Weather-cloud overlay: a separate, single-sampled, depth-less
-        // fullscreen composite over the already-resolved surface. It can't
-        // join the MSAA frame pass above (sample-count / depth mismatch),
-        // so it pays one extra fullscreen pass — acceptable for an overlay.
-        let clouds_started = Instant::now();
-        let cam = self.cam.camera;
-        let (vw, vh) = (self.viewport_px.0 as f64, self.viewport_px.1 as f64);
-        let viewport_px = self.viewport_px;
-        let queue = &self.queue;
-        if let Some(c) = &mut self.atmosphere.clouds {
-            if c.enabled {
-                if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-                    ts.scope_begin("clouds", encoder);
-                }
-                graph.run_encoder(&Self::PASS_CLOUDS, encoder, |enc| {
-                    c.params.resolution = [vw as f32, vh as f32];
-                    // World-lock: map each screen pixel into the radar's geo box so
-                    // the clouds pan + zoom with the terrain. Sample the real camera
-                    // projection at three viewport corners (exact for top-down,
-                    // bearing/inset-correct via `pixel_to_world`) → screen-uv→field-uv
-                    // affine. No geo box yet → identity (screen-locked legacy look).
-                    match c.radar_geo {
-                        Some((min, max)) => {
-                            let (o, dx, dy) = cloud_field_affine(cam, (vw, vh), min, max);
-                            c.params.field_uv_origin = o;
-                            c.params.field_uv_dx = dx;
-                            c.params.field_uv_dy = dy;
-
-                            // Pitch-3D camera-ray parallax: feed the real camera ray
-                            // so the march rakes through the world-locked volume and
-                            // reveals the puff sides. WIRED but GATED OFF — validated
-                            // via the desktop debug scene (turbomap-app snapshot,
-                            // `CLOUD_DEBUG_VIEW=light --pitch 25/45`) that the
-                            // camera-ray branch of `render_volume` collapses the
-                            // lighting/shadow contrast at moderate tilt: the Light AOV
-                            // goes near-uniform pale and the final composite washes to
-                            // flat white — worse than the flat look it replaces. The
-                            // parallax *shift* itself is sane (bounded, zero at pitch
-                            // 0); the bug is in the camera-ray lighting integration.
-                            // Until that's fixed, the flat top-down field stays
-                            // world-locked under tilt (clouds pan/zoom correctly, just
-                            // no side-reveal). Flip to `true` to re-enable.
-                            const ENABLE_CAMERA_RAY: bool = true;
-                            if ENABLE_CAMERA_RAY && cam.pitch_deg > 0.5 {
-                                let sx = (max.x - min.x).abs().max(1e-12);
-                                let sy = (max.y - min.y).abs().max(1e-12);
-                                c.params.world_to_field = [(1.0 / sx) as f32, (1.0 / sy) as f32];
-                                // Slab altitude in world (mercator) units, scaled to
-                                // the box so the parallax magnitude is zoom-stable:
-                                // ~`CLOUD_SLAB_FRAC` of the box gives a few-puff rake
-                                // at a moderate tilt.
-                                c.params.cloud_alt_base = 0.0;
-                                c.params.cloud_alt_top = (CLOUD_SLAB_FRAC * sy) as f32;
-                                let vp = cam.view_projection_matrix(viewport_px);
-                                let inv = glam::Mat4::from_cols_array_2d(&vp)
-                                    .inverse()
-                                    .to_cols_array_2d();
-                                // Guard the inverse: a degenerate VP → NaN → the
-                                // cloud raymarch would hang the driver. Fall back to
-                                // the world-locked flat field (no camera ray).
-                                if crate::render::mat4_is_finite(&inv) {
-                                    c.params.inv_view_proj = inv;
-                                    c.params.use_camera_ray = true;
-                                } else {
-                                    c.params.use_camera_ray = false;
-                                }
-                            } else {
-                                c.params.use_camera_ray = false;
-                            }
-                        }
-                        None => {
-                            c.params.field_uv_origin = [0.0, 0.0];
-                            c.params.field_uv_dx = [1.0, 0.0];
-                            c.params.field_uv_dy = [0.0, 1.0];
-                            c.params.use_camera_ray = false;
-                        }
-                    }
-
-                    // Half-res cloud buffer: the volumetric march is the cost, so
-                    // render it at half resolution and upscale-composite — keeps
-                    // the live overlay within budget on mobile / software GPUs.
-                    c.scene
-                        .render_overlay_downsampled(queue, enc, target, &c.params, 2);
-                });
-                if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-                    ts.scope_end(encoder);
-                }
-            }
-        }
-
         if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
             ts.end(encoder);
         }
-        let clouds_time = clouds_started.elapsed();
         // The frame's pass report: what ran (in order), what was skipped, and
         // each pass's CPU encode time. Debug builds validate the declared
         // data flow in `finish`.
@@ -4799,7 +4792,7 @@ mod render_error_tests {
                 .expect("device");
         let uploads = crate::upload::UploadQueue::new(queue.get_timestamp_period());
         let mut map = Map::new(
-            vermeer_gpu::Timeline::new(device, queue.clone()),
+            vermeer_gpu::Timeline::new(device.clone(), queue.clone()),
             uploads,
             wgpu::TextureFormat::Rgba8UnormSrgb,
             (64, 64),
@@ -4816,7 +4809,7 @@ mod render_error_tests {
         // Past the public setters (they sanitise): the internal degeneration
         // the guard exists for.
         map.cam.camera.zoom = f64::NAN;
-        let target = map.device.create_texture(&wgpu::TextureDescriptor {
+        let target = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
                 width: 64,
@@ -4830,7 +4823,7 @@ mod render_error_tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let mut enc = map.device.create_command_encoder(&Default::default());
+        let mut enc = device.create_command_encoder(&Default::default());
         let err = map
             .render(
                 &mut enc,

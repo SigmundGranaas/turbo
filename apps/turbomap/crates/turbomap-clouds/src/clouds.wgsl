@@ -45,10 +45,30 @@ struct Uniforms {
 @group(0) @binding(2) var radar_b : texture_2d<f32>;
 @group(0) @binding(3) var radar_s : sampler;
 // Precomputed tileable 3D noise (R = Perlin-Worley base, G = hi-freq Worley
-// detail, B = mid). Sampled with Repeat addressing — replaces the per-step
-// analytic noise so the volumetric march is cheap enough for a mobile GPU.
-@group(0) @binding(4) var noise_vol : texture_3d<f32>;
-@group(0) @binding(5) var noise_samp : sampler;
+// detail, B = mid), repeating — replaces the per-step analytic noise so the
+// volumetric march is cheap enough for a mobile GPU.
+// The volume's NOISE_N slices laid out in a 2-D atlas, NOISE_ROW a row, each NOISE_TILE texels a side: the slice with one texel round
+// it from its opposite edges (`noise_atlas` in lib.rs), so a filtered read inside a tile wraps as the volume repeats.
+// Read through `radar_s`, the program's one sampler (Run's: linear, clamped), by `noise_at`.
+@group(0) @binding(4) var noise_atlas : texture_2d<f32>;
+
+// The noise at `p` (texture coordinates, repeating every 1 in each axis): filtered within the two slices about it and
+// blended between them, what a repeating trilinear read of the volume gives.
+fn noise_at(p : vec3<f32>) -> vec4<f32> {
+    // NOISE_N, NOISE_TILE and NOISE_ROW are lib.rs's, set before this source when the program is made.
+    let n = f32(NOISE_N);
+    let q = fract(p) * n;
+    let zf = q.z - 0.5;
+    let z0 = floor(zf);
+    let t = zf - z0;
+    let s0 = u32(i32(z0) + i32(NOISE_N)) % NOISE_N;
+    let s1 = (s0 + 1u) % NOISE_N;
+    let tile = f32(NOISE_TILE);
+    let side = tile * f32(NOISE_ROW);
+    let at0 = (vec2<f32>(f32(s0 % NOISE_ROW), f32(s0 / NOISE_ROW)) * tile + 1.0 + q.xy) / side;
+    let at1 = (vec2<f32>(f32(s1 % NOISE_ROW), f32(s1 / NOISE_ROW)) * tile + 1.0 + q.xy) / side;
+    return mix(textureSampleLevel(noise_atlas, radar_s, at0, 0.0), textureSampleLevel(noise_atlas, radar_s, at1, 0.0), t);
+}
 
 struct VsOut {
     @builtin(position) pos : vec4<f32>,
@@ -349,7 +369,7 @@ fn cloud_density(uv : vec2<f32>, z : f32) -> f32 {
     // Primary big-shape field — low frequency, so it sets the major forms.
     // Sampled from the precomputed tileable 3D noise (R = Perlin-Worley).
     let pp = vec3<f32>((uv * U.map_scale + drift) * 0.55, z * VHEIGHT * 0.55 + U.time * 0.04);
-    var primary = textureSampleLevel(noise_vol, noise_samp, pp * 0.5, 0.0).r;
+    var primary = noise_at(pp * 0.5).r;
     primary = clamp(remap(primary, 1.0 - big_seed, 1.0, 0.0, 1.0), 0.0, 1.0);
     if (primary <= 0.001) {
         return 0.0;
@@ -368,7 +388,7 @@ fn cloud_density(uv : vec2<f32>, z : f32) -> f32 {
     // erosion turned the (now darker) shadow interior into salt-and-pepper
     // speckle rather than rounded billows.
     let dc = vec3<f32>(uv * U.map_scale + drift, z * VHEIGHT) * 0.62 + vec3<f32>(3.1, 1.7, 2.3);
-    let detail = textureSampleLevel(noise_vol, noise_samp, dc, 0.0).g;
+    let detail = noise_at(dc).g;
     d = clamp(remap(d, (1.0 - detail) * mix(0.18, 0.42, z), 1.0, 0.0, 1.0), 0.0, 1.0);
     d = clamp((d - 0.08) / 0.92, 0.0, 1.0);
     return d * 2.7;

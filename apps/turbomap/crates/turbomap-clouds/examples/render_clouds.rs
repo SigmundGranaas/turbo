@@ -25,6 +25,8 @@ use image::{imageops, GenericImage, Rgba, RgbaImage};
 use turbomap_clouds::{CloudParams, CloudScene, RadarFrame, SyntheticStorm};
 use turbomap_golden::gpu;
 
+mod common;
+
 const WIDTH: u32 = 900;
 const HEIGHT: u32 = 600;
 /// Rendered steps between two consecutive radar timesteps (the crossfade
@@ -52,18 +54,14 @@ fn main() {
         storm.height
     );
 
-    let scene = CloudScene::new(
-        &gpu.device,
-        &gpu.queue,
-        gpu::TARGET_FORMAT,
-        storm.width,
-        storm.height,
-    );
+    let account = gpu.timeline.memory().account("clouds", vermeer_gpu::Hold::Shown);
+    let scene = CloudScene::new(&account, &gpu.queue, storm.width, storm.height);
+    let mut painter = common::Painter::new(&gpu);
 
     // Fast tuning path: `CLOUDS_QUICK=1` renders a single mid-sequence
     // frame + the before/after so the look can be iterated in seconds.
     if std::env::var("CLOUDS_QUICK").is_ok() {
-        write_before_after(&gpu, &scene, &frames, Path::new(&out_dir));
+        write_before_after(&gpu, &mut painter, &scene, &frames, Path::new(&out_dir));
         eprintln!("quick -> {out_dir}/before_after.png");
         return;
     }
@@ -90,9 +88,7 @@ fn main() {
             ..Default::default()
         };
 
-        let img = gpu::render_to_image(&gpu, WIDTH, HEIGHT, |enc, view| {
-            scene.render(&gpu.queue, enc, view, &params, true);
-        });
+        let img = painter.picture(&scene, WIDTH, HEIGHT, &params);
 
         let path = format!("{out_dir}/frame_{step:03}.png");
         img.save(&path).expect("save frame");
@@ -104,7 +100,7 @@ fn main() {
     }
 
     write_contact_sheet(&rendered, Path::new(&out_dir));
-    write_before_after(&gpu, &scene, &frames, Path::new(&out_dir));
+    write_before_after(&gpu, &mut painter, &scene, &frames, Path::new(&out_dir));
     write_scrub_gif(&rendered, Path::new(&out_dir));
 
     eprintln!("done -> {out_dir}");
@@ -140,7 +136,7 @@ fn write_contact_sheet(frames: &[RgbaImage], out_dir: &Path) {
 /// Side-by-side: the raw blocky radar product (nearest-neighbour, classic
 /// reflectivity palette) vs. the procedural cloud render of the same
 /// timestep — the whole point of the feature in one frame.
-fn write_before_after(gpu: &gpu::Gpu, scene: &CloudScene, frames: &[RadarFrame], out_dir: &Path) {
+fn write_before_after(gpu: &gpu::Gpu, painter: &mut common::Painter, scene: &CloudScene, frames: &[RadarFrame], out_dir: &Path) {
     let idx = frames.len() / 2;
     scene.upload(&gpu.queue, 0, &frames[idx]);
     scene.upload(&gpu.queue, 1, &frames[idx]);
@@ -150,9 +146,7 @@ fn write_before_after(gpu: &gpu::Gpu, scene: &CloudScene, frames: &[RadarFrame],
         blend: 0.0,
         ..Default::default()
     };
-    let after = gpu::render_to_image(gpu, WIDTH, HEIGHT, |enc, view| {
-        scene.render(&gpu.queue, enc, view, &params, true);
-    });
+    let after = painter.picture(scene, WIDTH, HEIGHT, &params);
     let before = radar_to_blocky(&frames[idx], WIDTH, HEIGHT);
 
     let pad = 8u32;

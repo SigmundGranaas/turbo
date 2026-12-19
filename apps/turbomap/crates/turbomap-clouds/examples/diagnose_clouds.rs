@@ -31,6 +31,8 @@ use turbomap_clouds::metrics::{self, Fidelity};
 use turbomap_clouds::{CloudParams, CloudScene, DebugView, RadarFrame, SyntheticStorm};
 use turbomap_golden::gpu;
 
+mod common;
+
 const WIDTH: u32 = 720;
 const HEIGHT: u32 = 480;
 
@@ -75,13 +77,9 @@ fn main() {
 
     let storm = SyntheticStorm::default();
     let frames = storm.generate();
-    let scene = CloudScene::new(
-        &gpu.device,
-        &gpu.queue,
-        gpu::TARGET_FORMAT,
-        storm.width,
-        storm.height,
-    );
+    let account = gpu.timeline.memory().account("clouds", vermeer_gpu::Hold::Shown);
+    let scene = CloudScene::new(&account, &gpu.queue, storm.width, storm.height);
+    let mut painter = common::Painter::new(&gpu);
 
     // A representative mid-sequence frame: the front is crossing the grid
     // with convective cores embedded — the case the look has to nail.
@@ -120,7 +118,7 @@ fn main() {
                 intensity: inten,
                 ..base
             };
-            render(&gpu, &scene, &params)
+            render(&mut painter, &scene, &params)
                 .save(out.join(format!("sample_{name}.png")))
                 .expect("save sample");
             eprintln!("  sample {name}: scale={ms} sun={el} ext={ext} lext={lext} soft={soft} int={inten}");
@@ -136,7 +134,7 @@ fn main() {
             debug_view: view,
             ..base
         };
-        let img = render(&gpu, &scene, &params);
+        let img = render(&mut painter, &scene, &params);
         img.save(out.join(format!("aov_{}.png", view.label().replace(' ', "_"))))
             .expect("save aov");
         labelled.push((view.label(), img));
@@ -152,7 +150,7 @@ fn main() {
     );
 
     // --- 2. Fidelity scorecard -------------------------------------------
-    let report = score_sequence(&gpu, &scene, &frames, storm.width, storm.height);
+    let report = score_sequence(&gpu, &mut painter, &scene, &frames, storm.width, storm.height);
     println!("\n{report}");
     fs::write(out.join("fidelity.txt"), &report).expect("write fidelity.txt");
 
@@ -168,7 +166,7 @@ fn main() {
                 softness: soft,
                 ..base
             };
-            sweep.push(("", render(&gpu, &scene, &params)));
+            sweep.push(("", render(&mut painter, &scene, &params)));
             labels.push(format!("scale={scale} soft={soft}"));
         }
     }
@@ -196,7 +194,7 @@ fn main() {
                 light_extinction: ext + 3.0,
                 ..base
             };
-            lsweep.push(render(&gpu, &scene, &params));
+            lsweep.push(render(&mut painter, &scene, &params));
             llabels.push(format!("el={el} ext={ext}"));
         }
     }
@@ -218,7 +216,7 @@ fn main() {
             parallax: px,
             ..base
         };
-        render(&gpu, &scene, &params)
+        render(&mut painter, &scene, &params)
             .save(out.join(format!("hero_{tag}.png")))
             .expect("save hero");
     }
@@ -240,7 +238,7 @@ fn main() {
             world_to_field: [1.5, 1.5],
             ..base
         };
-        render(&gpu, &scene, &params)
+        render(&mut painter, &scene, &params)
             .save(out.join(format!("hero_cam_{}deg.png", pitch_deg as u32)))
             .expect("save cam hero");
     }
@@ -259,7 +257,7 @@ fn main() {
             debug_view: DebugView::Parallax,
             ..base
         };
-        render(&gpu, &scene, &params)
+        render(&mut painter, &scene, &params)
             .save(out.join(format!("parallax_dbg_{}deg.png", pitch_deg as u32)))
             .expect("save");
     }
@@ -288,16 +286,15 @@ fn pitched_inv_view_proj(pitch_deg: f32, aspect: f32) -> [[f32; 4]; 4] {
 
 /// Render one frame with the given params (basemap cleared underneath, so
 /// the target is always initialised; opaque AOVs overwrite it).
-fn render(gpu: &gpu::Gpu, scene: &CloudScene, params: &CloudParams) -> RgbaImage {
-    gpu::render_to_image(gpu, WIDTH, HEIGHT, |enc, view| {
-        scene.render(&gpu.queue, enc, view, params, true);
-    })
+fn render(painter: &mut common::Painter, scene: &CloudScene, params: &CloudParams) -> RgbaImage {
+    painter.picture(scene, WIDTH, HEIGHT, params)
 }
 
 /// Compute the fidelity scorecard for every frame in the sequence and
 /// format a human-readable report (per-frame rows + a sequence average).
 fn score_sequence(
     gpu: &gpu::Gpu,
+    painter: &mut common::Painter,
     scene: &CloudScene,
     frames: &[RadarFrame],
     gw: u32,
@@ -316,7 +313,7 @@ fn score_sequence(
         };
 
         let alpha_img = render(
-            gpu,
+            painter,
             scene,
             &CloudParams {
                 debug_view: DebugView::Alpha,
@@ -324,7 +321,7 @@ fn score_sequence(
             },
         );
         let albedo_img = render(
-            gpu,
+            painter,
             scene,
             &CloudParams {
                 debug_view: DebugView::Albedo,

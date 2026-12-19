@@ -478,9 +478,6 @@ fn hand_over(w: &Write, uploader: &mut dyn Uploader) -> Result<(), Refused> {
 
 /// The clouds pass records into the same log as every other pass.
 impl turbomap_clouds::QueueWrites for UploadQueue {
-    fn write_buffer(&self, dst: &wgpu::Buffer, offset: u64, data: &[u8]) {
-        UploadQueue::write_buffer(self, dst, offset, data);
-    }
     fn write_texture(
         &self,
         dst: wgpu::TexelCopyTextureInfo<'_>,

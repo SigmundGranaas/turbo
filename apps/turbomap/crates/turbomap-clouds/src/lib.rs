@@ -2,28 +2,29 @@
 //!
 //! Turns a low-resolution "blocky" radar grid (precipitation + cloud
 //! coverage — see [`data`]) into a soft, volumetric-looking cloud layer
-//! rendered entirely on the GPU in a single fragment pass. Darker cloud =
+//! rendered entirely on the GPU in a fragment pass. Darker cloud =
 //! heavier rain. Two timesteps are crossfaded so a time slider can scrub
 //! smoothly forward and backward while procedural detail keeps drifting.
 //!
 //! The public surface is [`CloudScene`]: create it once, [`upload`] radar
-//! frames into its two slots, then [`render`] with the desired time /
-//! crossfade. It is deliberately self-contained (its own fullscreen pass,
-//! no depth, no MSAA) so it can be dropped onto any wgpu target — the
-//! offscreen golden harness in the demo, or the live map's surface.
+//! frames into its two slots, make its [`programs`] into a Run (munch's
+//! `vermeer-passes`), then draw it into a Run frame with the desired time /
+//! crossfade: [`overlay`] over the live map, or [`picture`] for the demo's
+//! diagnostic look. Fullscreen draws with no depth, so it lays over any frame.
 //!
 //! [`upload`]: CloudScene::upload
-//! [`render`]: CloudScene::render
+//! [`programs`]: CloudScene::programs
+//! [`overlay`]: CloudScene::overlay
+//! [`picture`]: CloudScene::picture
 
 use bytemuck::{Pod, Zeroable};
 
-/// Where this crate's buffer and texture writes go. A `wgpu::Queue` takes
+/// Where this crate's texture writes go. A `wgpu::Queue` takes
 /// them directly; an embedding renderer can instead record them and flush
 /// them through its host's uploader (turbomap-core's `UploadQueue`
 /// implements this), so the clouds' writes land in the same ordered log as
 /// every other pass's.
 pub trait QueueWrites {
-    fn write_buffer(&self, dst: &wgpu::Buffer, offset: u64, data: &[u8]);
     fn write_texture(
         &self,
         dst: wgpu::TexelCopyTextureInfo<'_>,
@@ -35,9 +36,6 @@ pub trait QueueWrites {
 
 /// Hosts share their queue; the clouds take a shared one as it is.
 impl QueueWrites for std::sync::Arc<wgpu::Queue> {
-    fn write_buffer(&self, dst: &wgpu::Buffer, offset: u64, data: &[u8]) {
-        wgpu::Queue::write_buffer(self, dst, offset, data);
-    }
     fn write_texture(
         &self,
         dst: wgpu::TexelCopyTextureInfo<'_>,
@@ -50,9 +48,6 @@ impl QueueWrites for std::sync::Arc<wgpu::Queue> {
 }
 
 impl QueueWrites for wgpu::Queue {
-    fn write_buffer(&self, dst: &wgpu::Buffer, offset: u64, data: &[u8]) {
-        wgpu::Queue::write_buffer(self, dst, offset, data);
-    }
     fn write_texture(
         &self,
         dst: wgpu::TexelCopyTextureInfo<'_>,
@@ -282,373 +277,102 @@ const IDENTITY4: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-/// A lazily-(re)allocated half-resolution cloud target plus the bind group
-/// that samples it in the upscale pass. Recreated when the viewport resizes.
-struct HalfResTarget {
-    _tex: wgpu::Texture,
-    view: wgpu::TextureView,
-    bind_group: wgpu::BindGroup,
-    size: (u32, u32),
-}
+use vermeer_passes::plan::Res;
+use vermeer_passes::program::DrawProgram;
+use vermeer_passes::run::{Attach, Bind, DrawCall, Frame, Memory};
+use vermeer_passes::Refused;
 
-/// Owns the cloud + basemap pipelines and the two radar data textures.
+/// Side of the tileable noise volume, in texels.
+const NOISE_N: u32 = 64;
+/// A slice of the noise laid out in the atlas: the volume's slice with one texel round it from the slice's other
+/// edges, so a filtered read anywhere in it wraps as the volume repeats (`clouds.wgsl`, `noise_at`).
+const NOISE_TILE: u32 = NOISE_N + 2;
+/// Slices a row of the atlas.
+const NOISE_ROW: u32 = 8;
+
+/// The program that marches the clouds into a target cleared for them, at one sample: the half-resolution buffer.
+pub const MARCH: usize = 0;
+/// The march laid over what is beneath, at the frame's samples: the full-resolution look.
+pub const MARCH_OVER: usize = 1;
+/// The half-resolution buffer filtered up and laid over what is beneath.
+pub const UPSCALE: usize = 2;
+/// The procedural backdrop the diagnostic pictures draw under the clouds.
+pub const BASEMAP: usize = 3;
+
+/// **The clouds as Run draws them**: the two radar frames crossfaded and the tileable noise, as memory, and the
+/// programs that draw them.
 pub struct CloudScene {
-    basemap_pipeline: wgpu::RenderPipeline,
-    cloud_pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    tex_a: wgpu::Texture,
-    tex_b: wgpu::Texture,
-    /// Precomputed tileable 3D cloud noise, sampled by the shader (kept alive
-    /// for the bind group).
-    _noise_tex: wgpu::Texture,
+    /// The two radar slots, written by [`Self::upload`], and the same as Run reads them.
+    radar_tex: [wgpu::Texture; 2],
+    radar: [Memory; 2],
+    /// The noise volume, its slices laid out in a 2-D atlas (`NOISE_TILE`).
+    noise: Memory,
     data_w: u32,
     data_h: u32,
-    /// Cheap cloneable device handle, kept so the live overlay path can
-    /// (re)allocate its half-res target on viewport resize.
-    device: wgpu::Device,
-    /// Surface colour format — also used for the half-res cloud target so the
-    /// same `cloud_pipeline` renders into both.
-    format: wgpu::TextureFormat,
-    upscale_pipeline: wgpu::RenderPipeline,
-    upscale_bgl: wgpu::BindGroupLayout,
-    upscale_sampler: wgpu::Sampler,
-    /// The half-res offscreen cloud buffer for the live overlay path; `None`
-    /// until the first `render_overlay_downsampled` call (and the diagnostic
-    /// full-res `render` path never touches it).
-    half_res: Option<HalfResTarget>,
 }
 
 impl CloudScene {
-    /// Build the scene for a given target colour `format` and radar grid
-    /// dimensions. The two data textures are allocated up front and
-    /// refilled per frame via [`CloudScene::upload`]; the 3D noise volume is
-    /// generated + uploaded once here (needs `queue`).
-    pub fn new(
-        device: &wgpu::Device,
-        queue: &dyn QueueWrites,
-        format: wgpu::TextureFormat,
-        data_w: u32,
-        data_h: u32,
-    ) -> Self {
-        let cloud_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-clouds-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("clouds.wgsl").into()),
-        });
-        let basemap_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-clouds-basemap-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("basemap.wgsl").into()),
-        });
+    /// The scene for radar grids of `data_w` x `data_h`, its memory made through `account`: the two data textures
+    /// are refilled per frame via [`CloudScene::upload`]; the noise is generated and written once here.
+    pub fn new(account: &vermeer_gpu::Account, queue: &dyn QueueWrites, data_w: u32, data_h: u32) -> Self {
+        let data = |label: &str| {
+            let owned = account.texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: data_w, height: data_h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            (wgpu::Texture::clone(&owned), Memory::texture(owned))
+        };
+        let ((tex_a, a), (tex_b, b)) = (data("radar-a"), data("radar-b"));
 
-        let tex_a = create_data_texture(device, data_w, data_h, "radar-a");
-        let tex_b = create_data_texture(device, data_w, data_h, "radar-b");
-        let view_a = tex_a.create_view(&Default::default());
-        let view_b = tex_b.create_view(&Default::default());
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-clouds-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
-        // Precomputed tileable 3D noise — sampled in the shader instead of
-        // computing analytic Perlin-Worley/Worley per march step.
-        let noise_n = 64u32;
-        let noise_data = noise3d::generate(noise_n);
-        let noise_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("turbomap-clouds-noise3d"),
-            size: wgpu::Extent3d {
-                width: noise_n,
-                height: noise_n,
-                depth_or_array_layers: noise_n,
-            },
+        // Precomputed tileable 3D noise — sampled in the shader instead of computing analytic Perlin-Worley/Worley
+        // per march step — laid out as padded slices of a 2-D atlas.
+        let atlas = noise_atlas(&noise3d::generate(NOISE_N));
+        let side = NOISE_TILE * NOISE_ROW;
+        let noise = account.texture(&wgpu::TextureDescriptor {
+            label: Some("turbomap-clouds-noise"),
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
+            dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &noise_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &noise_data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(noise_n * 4),
-                rows_per_image: Some(noise_n),
-            },
-            wgpu::Extent3d {
-                width: noise_n,
-                height: noise_n,
-                depth_or_array_layers: noise_n,
-            },
+            wgpu::TexelCopyTextureInfo { texture: &noise, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &atlas,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
         );
-        let noise_view = noise_tex.create_view(&Default::default());
-        let noise_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-clouds-noise-sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        Self { radar_tex: [tex_a, tex_b], radar: [a, b], noise: Memory::texture(noise), data_w, data_h }
+    }
 
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-clouds-uniforms"),
-            size: std::mem::size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-clouds-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                texture_entry(1),
-                texture_entry(2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-clouds-bg"),
-            layout: &bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view_a),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&view_b),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&noise_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&noise_sampler),
-                },
-            ],
-        });
-
-        let cloud_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-clouds-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let basemap_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-clouds-basemap-layout"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
-
-        let basemap_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-clouds-basemap-pipeline"),
-            layout: Some(&basemap_layout),
-            vertex: wgpu::VertexState {
-                module: &basemap_shader,
-                entry_point: Some("vs"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &basemap_shader,
-                entry_point: Some("fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let cloud_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-clouds-pipeline"),
-            layout: Some(&cloud_layout),
-            vertex: wgpu::VertexState {
-                module: &cloud_shader,
-                entry_point: Some("vs"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &cloud_shader,
-                entry_point: Some("fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    // Premultiplied-alpha compositing onto the basemap.
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // ---- Half-res upscale-composite path -----------------------------
-        // The march runs into a half-res offscreen target (same `format`, so it
-        // reuses `cloud_pipeline`); this pass samples it bilinearly and
-        // composites onto the full-res surface. Keeps the live overlay cheap
-        // enough for mobile / software GPUs without changing the look.
-        let upscale_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-clouds-upscale-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("upscale.wgsl").into()),
-        });
-        let upscale_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-clouds-upscale-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-        let upscale_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-clouds-upscale-bgl"),
-            entries: &[
-                texture_entry(0),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let upscale_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-clouds-upscale-layout"),
-            bind_group_layouts: &[Some(&upscale_bgl)],
-            immediate_size: 0,
-        });
-        let upscale_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-clouds-upscale-pipeline"),
-            layout: Some(&upscale_layout),
-            vertex: wgpu::VertexState {
-                module: &upscale_shader,
-                entry_point: Some("vs"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &upscale_shader,
-                entry_point: Some("fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    // Same premultiplied composite as the direct cloud pass.
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        Self {
-            basemap_pipeline,
-            cloud_pipeline,
-            uniform_buffer,
-            bind_group,
-            tex_a,
-            tex_b,
-            _noise_tex: noise_tex,
-            data_w,
-            data_h,
-            device: device.clone(),
-            format,
-            upscale_pipeline,
-            upscale_bgl,
-            upscale_sampler,
-            half_res: None,
-        }
+    /// **The scene's programs** for a frame drawn into `target` (its format) at `samples` a pixel, in the order of
+    /// [`MARCH`], [`MARCH_OVER`], [`UPSCALE`], [`BASEMAP`]: a host makes them into its Run's and keeps where they start.
+    pub fn programs(target: wgpu::TextureFormat, samples: u32) -> Result<Vec<DrawProgram>, Refused> {
+        let name = vermeer_passes::program::target_name(target)
+            .unwrap_or_else(|| panic!("the clouds draw into a format a draw program draws into, not {target:?}"));
+        let manifest = |program: &str, samples: u32, over: bool| {
+            let blend = if over { r#","blend":"over""# } else { "" };
+            format!(r#"{{"name":"{program}","vertex":"vs","fragment":"fs","targets":["{name}"],"samples":{samples}{blend}}}"#)
+        };
+        // The march reads the noise atlas as `noise_atlas` lays it out: its layout, set before the source.
+        let march = format!(
+            "const NOISE_N: u32 = {NOISE_N}u;\nconst NOISE_TILE: u32 = {NOISE_TILE}u;\nconst NOISE_ROW: u32 = {NOISE_ROW}u;\n{}",
+            include_str!("clouds.wgsl")
+        );
+        Ok(vec![
+            DrawProgram::new(&march, &manifest("clouds-march", 1, false))?,
+            DrawProgram::new(&march, &manifest("clouds-march-over", samples, true))?,
+            DrawProgram::new(include_str!("upscale.wgsl"), &manifest("clouds-upscale", samples, true))?,
+            DrawProgram::new(include_str!("basemap.wgsl"), &manifest("clouds-basemap", samples, false))?,
+        ])
     }
 
     /// Upload a radar frame into slot `0` (A) or `1` (B). The frame's
@@ -659,7 +383,7 @@ impl CloudScene {
             (self.data_w, self.data_h),
             "radar frame dimensions must match the scene grid"
         );
-        let tex = if slot == 0 { &self.tex_a } else { &self.tex_b };
+        let tex = if slot == 0 { &self.radar_tex[0] } else { &self.radar_tex[1] };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: tex,
@@ -681,254 +405,96 @@ impl CloudScene {
         );
     }
 
-    /// Record one composited frame (basemap, then cloud overlay) into
-    /// `encoder`, drawing into `view`. When `draw_basemap` is false only
-    /// the premultiplied cloud layer is drawn, leaving whatever is already
-    /// in the target (e.g. the live map) showing through.
-    pub fn render(
-        &self,
-        queue: &dyn QueueWrites,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        params: &CloudParams,
-        draw_basemap: bool,
-    ) {
-        let uniforms = Uniforms {
-            resolution: params.resolution,
-            time: params.time,
-            blend: params.blend.clamp(0.0, 1.0),
-            wind: params.wind,
-            sun_dir: params.sun_dir,
-            map_scale: params.map_scale,
-            erosion: params.erosion,
-            softness: params.softness,
-            intensity: params.intensity,
-            parallax: params.parallax,
-            sun_elevation: params.sun_elevation,
-            extinction: params.extinction,
-            light_extinction: params.light_extinction,
-            debug_view: params.debug_view.code(),
-            use_ray: params.use_camera_ray as u32,
-            cloud_alt_base: params.cloud_alt_base,
-            cloud_alt_top: params.cloud_alt_top,
-            inv_view_proj: params.inv_view_proj,
-            world_to_field: params.world_to_field,
-            fuv_origin: params.field_uv_origin,
-            fuv_dx: params.field_uv_dx,
-            fuv_dy: params.field_uv_dy,
-        };
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-
-        let load = if draw_basemap {
-            wgpu::LoadOp::Clear(wgpu::Color {
-                r: 0.16,
-                g: 0.28,
-                b: 0.42,
-                a: 1.0,
-            })
-        } else {
-            wgpu::LoadOp::Load
-        };
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("turbomap-clouds-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if draw_basemap {
-            pass.set_pipeline(&self.basemap_pipeline);
-            pass.draw(0..3, 0..1);
-        }
-
-        pass.set_pipeline(&self.cloud_pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.draw(0..3, 0..1);
+    /// What the march reads: its block, the two radar frames and the noise.
+    fn binds(&self, frame: &mut Frame, params: &CloudParams) -> Vec<(u32, Bind)> {
+        let (a, b, noise) = (frame.import(self.radar[0].clone()), frame.import(self.radar[1].clone()), frame.import(self.noise.clone()));
+        vec![(0, Bind::Uniform(bytemuck::bytes_of(&uniforms(params)).to_vec())), (1, Bind::Read(a)), (2, Bind::Read(b)), (4, Bind::Read(noise))]
     }
 
-    /// Live-overlay path: run the volumetric march into a **half-resolution**
-    /// offscreen buffer, then upscale-composite it onto `target`. The march
-    /// dominates cost (≈28×5 noise-textured samples per pixel), so quartering
-    /// the pixel count keeps it within budget on mobile / software GPUs while
-    /// the bilinear upscale preserves the soft look. `target` keeps whatever it
-    /// already holds (the live map) and the cloud layer composites over it.
-    ///
-    /// `scale` is the linear downsample factor (`2` = half-res, quarter the
-    /// pixels); the diagnostic full-res look is unchanged via [`Self::render`].
-    pub fn render_overlay_downsampled(
-        &mut self,
-        queue: &dyn QueueWrites,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        params: &CloudParams,
-        scale: u32,
-    ) {
+    /// **The diagnostic picture**: the backdrop, then the clouds over it at full resolution, drawn into `target`
+    /// (cleared first); the programs start at `first`. The texture after it is returned.
+    pub fn picture(&self, frame: &mut Frame, first: usize, target: Res, params: &CloudParams) -> Result<Res, Refused> {
+        let backdrop = frame.after(target)?;
+        frame.draw(first + BASEMAP, vec![Attach::Clear { to: backdrop, value: [0.16, 0.28, 0.42, 1.0] }], None, Vec::new(), triangle())?;
+        let picture = frame.after(backdrop)?;
+        let binds = self.binds(frame, params);
+        frame.draw(first + MARCH_OVER, vec![Attach::Over { from: backdrop, to: picture }], None, binds, triangle())?;
+        Ok(picture)
+    }
+
+    /// **The live overlay**: the clouds marched into a buffer `scale` times smaller each way (the march dominates the
+    /// cost, ≈28×5 noise-textured samples per pixel, so quartering the pixels keeps it within budget on mobile and
+    /// software GPUs while the bilinear upscale keeps the soft look), then filtered up and laid over `colour`, whose
+    /// format is `format`; the programs start at `first`. The colour after it is returned.
+    pub fn overlay(&self, frame: &mut Frame, first: usize, colour: Res, format: wgpu::TextureFormat, params: &CloudParams, scale: u32) -> Result<Res, Refused> {
         let scale = scale.max(1);
         let full_w = params.resolution[0].max(1.0) as u32;
         let full_h = params.resolution[1].max(1.0) as u32;
-        let hw = full_w.div_ceil(scale).max(1);
-        let hh = full_h.div_ceil(scale).max(1);
-
-        // The march samples the field in uv space, so the uniforms (incl. the
-        // full-res `resolution`) are identical to the direct path — only the
-        // sampling density drops. Write them once for the cloud pass.
-        let uniforms = Uniforms {
-            resolution: params.resolution,
-            time: params.time,
-            blend: params.blend.clamp(0.0, 1.0),
-            wind: params.wind,
-            sun_dir: params.sun_dir,
-            map_scale: params.map_scale,
-            erosion: params.erosion,
-            softness: params.softness,
-            intensity: params.intensity,
-            parallax: params.parallax,
-            sun_elevation: params.sun_elevation,
-            extinction: params.extinction,
-            light_extinction: params.light_extinction,
-            debug_view: params.debug_view.code(),
-            use_ray: params.use_camera_ray as u32,
-            cloud_alt_base: params.cloud_alt_base,
-            cloud_alt_top: params.cloud_alt_top,
-            inv_view_proj: params.inv_view_proj,
-            world_to_field: params.world_to_field,
-            fuv_origin: params.field_uv_origin,
-            fuv_dx: params.field_uv_dx,
-            fuv_dy: params.field_uv_dy,
-        };
-        queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-
-        // (Re)allocate the half-res target when the viewport size changes. The
-        // target uses the surface `format`, so `cloud_pipeline` renders into it
-        // and the upscale pass samples it back (sRGB round-trips premultiplied
-        // colour correctly; alpha is linear in both directions).
-        if self.half_res.as_ref().map(|h| h.size) != Some((hw, hh)) {
-            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("turbomap-clouds-halfres-target"),
-                size: wgpu::Extent3d {
-                    width: hw,
-                    height: hh,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let view = tex.create_view(&Default::default());
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("turbomap-clouds-upscale-bg"),
-                layout: &self.upscale_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.upscale_sampler),
-                    },
-                ],
-            });
-            self.half_res = Some(HalfResTarget {
-                _tex: tex,
-                view,
-                bind_group,
-                size: (hw, hh),
-            });
-        }
-        let hr = self.half_res.as_ref().expect("half-res target just set");
-
-        // Pass A — march into the half-res buffer (cleared to transparent).
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("turbomap-clouds-halfres-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &hr.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.cloud_pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-
-        // Pass B — upscale-composite the half-res cloud onto the live surface.
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("turbomap-clouds-upscale-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.upscale_pipeline);
-            pass.set_bind_group(0, &hr.bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        // The march samples the field in uv space, so the block (its full-resolution `resolution` included) is the
+        // full-resolution one: only the sampling density drops. The buffer is the target's format, so premultiplied
+        // colour round-trips through it (alpha is linear both ways).
+        let half = frame.texture(full_w.div_ceil(scale).max(1), full_h.div_ceil(scale).max(1), format);
+        let binds = self.binds(frame, params);
+        frame.draw(first + MARCH, vec![Attach::Clear { to: half, value: [0.0; 4] }], None, binds, triangle())?;
+        let after = frame.after(colour)?;
+        frame.draw(first + UPSCALE, vec![Attach::Over { from: colour, to: after }], None, vec![(0, Bind::Read(half))], triangle())?;
+        Ok(after)
     }
 }
 
-fn create_data_texture(device: &wgpu::Device, w: u32, h: u32, label: &str) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    })
+/// A fullscreen triangle's one call.
+fn triangle() -> Vec<DrawCall> {
+    vec![DrawCall { vertices: 3, instances: 1, first_vertex: 0 }]
 }
 
-fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
+/// The block the march reads for `params`.
+fn uniforms(params: &CloudParams) -> Uniforms {
+    Uniforms {
+        resolution: params.resolution,
+        time: params.time,
+        blend: params.blend.clamp(0.0, 1.0),
+        wind: params.wind,
+        sun_dir: params.sun_dir,
+        map_scale: params.map_scale,
+        erosion: params.erosion,
+        softness: params.softness,
+        intensity: params.intensity,
+        parallax: params.parallax,
+        sun_elevation: params.sun_elevation,
+        extinction: params.extinction,
+        light_extinction: params.light_extinction,
+        debug_view: params.debug_view.code(),
+        use_ray: params.use_camera_ray as u32,
+        cloud_alt_base: params.cloud_alt_base,
+        cloud_alt_top: params.cloud_alt_top,
+        inv_view_proj: params.inv_view_proj,
+        world_to_field: params.world_to_field,
+        fuv_origin: params.field_uv_origin,
+        fuv_dx: params.field_uv_dx,
+        fuv_dy: params.field_uv_dy,
     }
+}
+
+/// The `NOISE_N`³ RGBA8 volume (x fastest, then y, then z) as the atlas the shader reads: slice z at tile
+/// (z % NOISE_ROW, z / NOISE_ROW), each tile the slice with a one-texel border from its opposite edges.
+fn noise_atlas(volume: &[u8]) -> Vec<u8> {
+    let n = NOISE_N as usize;
+    let (tile, row) = (NOISE_TILE as usize, NOISE_ROW as usize);
+    let side = tile * row;
+    let mut atlas = vec![0u8; side * side * 4];
+    for z in 0..n {
+        let (tx, ty) = ((z % row) * tile, (z / row) * tile);
+        for j in 0..tile {
+            let y = (j + n - 1) % n;
+            for i in 0..tile {
+                let x = (i + n - 1) % n;
+                let from = ((z * n + y) * n + x) * 4;
+                let to = ((ty + j) * side + tx + i) * 4;
+                atlas[to..to + 4].copy_from_slice(&volume[from..from + 4]);
+            }
+        }
+    }
+    atlas
 }
 
 #[cfg(test)]
@@ -957,5 +523,40 @@ mod uniform_layout {
         assert_eq!(offset_of!(Uniforms, fuv_origin), 152);
         assert_eq!(offset_of!(Uniforms, fuv_dx), 160);
         assert_eq!(offset_of!(Uniforms, fuv_dy), 168);
+    }
+}
+
+#[cfg(test)]
+mod noise_layout {
+    use super::{noise_atlas, NOISE_N, NOISE_ROW, NOISE_TILE};
+
+    /// The atlas the march reads holds, at every texel of a slice's tile (its border included), the volume's texel
+    /// one step in from it, wrapped: so a filtered read anywhere in a tile is the repeating volume's, with no seam where
+    /// the noise tiles across the sky.
+    #[test]
+    fn every_tile_is_its_slice_with_a_wrapped_border() {
+        let n = NOISE_N as usize;
+        // A volume whose every texel names itself: x, y, z in three channels.
+        let mut volume = vec![0u8; n * n * n * 4];
+        for z in 0..n {
+            for y in 0..n {
+                for x in 0..n {
+                    let i = ((z * n + y) * n + x) * 4;
+                    volume[i..i + 4].copy_from_slice(&[x as u8, y as u8, z as u8, 255]);
+                }
+            }
+        }
+        let atlas = noise_atlas(&volume);
+        let (tile, row) = (NOISE_TILE as usize, NOISE_ROW as usize);
+        let side = tile * row;
+        for z in 0..n {
+            for j in 0..tile {
+                for i in 0..tile {
+                    let at = (((z / row) * tile + j) * side + (z % row) * tile + i) * 4;
+                    let want = [((i + n - 1) % n) as u8, ((j + n - 1) % n) as u8, z as u8, 255];
+                    assert_eq!(atlas[at..at + 4], want, "slice {z}, tile texel ({i}, {j})");
+                }
+            }
+        }
     }
 }
