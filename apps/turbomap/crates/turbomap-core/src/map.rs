@@ -1312,6 +1312,14 @@ struct ShadowKey {
     dem_inserts: u64,
 }
 
+/// What Run's passes draw at the frame's start, decided as the frame is recorded and run once its uploads are handed
+/// over: the background, the sky and the floor, each when drawn.
+struct RunStart {
+    clear: wgpu::Color,
+    sky: Option<crate::render::sky::SkyGlobals>,
+    floor: Option<crate::render::floor::FloorGlobals>,
+}
+
 impl Map {
     /// A map drawn on `timeline`, the device's timeline its host made (one a device, the host's: what it submits by
     /// and waits on).
@@ -3789,10 +3797,14 @@ impl Map {
         target: &wgpu::TextureView,
         uploader: &mut dyn crate::upload::Uploader,
     ) -> Result<(), crate::error::RenderError> {
-        self.record(encoder, target)?;
+        let start = self.record(encoder, target)?;
         // The frame is drawn with its essentials: they go first and must be
         // taken; tile data then has what is left.
         self.queue.flush(uploader)?;
+        // Run's passes run once the frame's uploads are on their way, so what they read (this frame's uploads) is on
+        // the device before them: a queue's writes take effect at its next submission, which is Run's.
+        let Renderer { run, targets, .. } = &mut self.renderer;
+        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref())?;
         Ok(())
     }
 
@@ -3813,7 +3825,7 @@ impl Map {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-    ) -> Result<(), crate::error::RenderError> {
+    ) -> Result<RunStart, crate::error::RenderError> {
         let started = Instant::now();
 
         // ---- Master finite gate -----------------------------------------
@@ -4172,16 +4184,12 @@ impl Map {
         // The frame's start, on Run: the multisampled colour cleared to the background, the sky drawn on it when the
         // camera is tilted, and the floor below the terrain (which clears the depth and writes it), each unless its
         // pass is masked off. Submitted now; the frame pass draws over it, loading the depth the floor wrote.
-        let depth_load = {
-            let sky = frame.sky_globals.as_ref().filter(|_| graph.run_now(&Self::PASS_SKY, || ()).is_some());
-            let floor = frame.floor_globals.as_ref().filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some());
-            let Renderer { run, targets, .. } = &mut self.renderer;
-            if run.start(targets.color(), targets.depth(), clear, sky, floor)? {
-                wgpu::LoadOp::Load
-            } else {
-                wgpu::LoadOp::Clear(1.0)
-            }
+        let start = RunStart {
+            clear,
+            sky: frame.sky_globals.filter(|_| graph.run_now(&Self::PASS_SKY, || ()).is_some()),
+            floor: frame.floor_globals.filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some()),
         };
+        let depth_load = if start.floor.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) };
         let pass_started = Instant::now();
         if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
             ts.scope_begin("frame-pass", encoder);
@@ -4502,7 +4510,7 @@ impl Map {
                 })
                 .collect(),
         };
-        Ok(())
+        Ok(start)
     }
 
     /// Metrics for the most recent `render()` call. Includes GPU
