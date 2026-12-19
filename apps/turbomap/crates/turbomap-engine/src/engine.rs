@@ -273,7 +273,10 @@ impl TurbomapEngine {
                 // to the unsupported report (degrade, don't guess).
                 if let Some(factory) = self.custom_layer_kinds.get(kind.as_str()) {
                     let layer = factory(&self.map.custom_layer_init());
-                    self.map.add_custom_layer(id.clone(), kind.clone(), layer);
+                    // A program Run refuses is the layer's own fault: said, never skipped.
+                    self.map
+                        .add_custom_layer(id.clone(), kind.clone(), layer)
+                        .unwrap_or_else(|e| panic!("custom layer `{id}` ({kind}): {e}"));
                 }
             }
             Layer::Tube {

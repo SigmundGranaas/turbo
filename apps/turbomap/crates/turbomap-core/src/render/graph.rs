@@ -269,6 +269,14 @@ impl FrameGraph {
 
     /// Run a CPU-side pass immediately (no encoder): heightfield sampling,
     /// queue uploads. Returns `None` when the pass is masked off.
+    /// **A pass of the ground drawn by Run** (`run_passes`), declared in its place: recorded under its name in the
+    /// report, and whether it is drawn — `false` when masked off, and then it is left out of Run's frame.
+    pub(crate) fn declare(&mut self, desc: &'static PassDesc, detail: Option<&str>) -> bool {
+        let drawn = self.mask.enabled(desc.name, detail);
+        self.record(desc, detail, Duration::ZERO, !drawn);
+        drawn
+    }
+
     pub(crate) fn run_now<R>(
         &mut self,
         desc: &'static PassDesc,

@@ -2,28 +2,25 @@
 //! (plan slice D4, architecture §III.3).
 //!
 //! A custom layer is exactly a registered [`CustomLayer`] bound to a
-//! declared MSAA phase: write-once Rust + WGSL, portable across every host
+//! declared phase: write-once Rust + WGSL, portable across every host
 //! (desktop, Android, web) because it lives below the platform boundary.
-//! The layer joins the frame's single MSAA pass as an ordinary named graph
-//! node (`custom:<id>`), so it shows up in the per-pass report and can be
+//! It hands Run (munch) its draw programs once and draws them into the
+//! frame's ground (`CustomDraw`), as an ordinary named graph node
+//! (`custom:<id>`), so it shows up in the per-pass report and can be
 //! masked off for isolation like any built-in pass. The engine binds scene
 //! `Layer::Custom { id, kind }` declarations to registered factories by
 //! `kind`; the `Map` API below is the direct (non-IR) route.
 
-use std::sync::Arc;
 
-/// Everything a custom layer needs at construction time to build pipelines
-/// compatible with the frame's single MSAA pass: render into
-/// `color_format` at `sample_count` samples, and — for `Ground` phase
-/// contributions — against `depth_format`.
+/// What a custom layer's draw programs are made for: they draw into `color_format` at `sample_count` samples and —
+/// for a `Ground` layer — test and write `depth_format`. A program's manifest names these; it blends `over`
+/// (premultiplied colour laid over what is beneath).
 pub struct CustomLayerInit {
-    pub device: Arc<wgpu::Device>,
-    pub queue: crate::upload::UploadQueue,
-    /// The frame target format the MSAA pass resolves to.
+    /// The format of the frame's colour.
     pub color_format: wgpu::TextureFormat,
-    /// Depth attachment format of the MSAA pass.
+    /// The format of the frame's depth.
     pub depth_format: wgpu::TextureFormat,
-    /// Sample count of the MSAA pass (pipelines must match it).
+    /// Samples a pixel the frame is drawn at.
     pub sample_count: u32,
 }
 
@@ -71,11 +68,9 @@ pub trait MaybeSend {}
 #[cfg(target_arch = "wasm32")]
 impl<T> MaybeSend for T {}
 
-/// A host-supplied render contribution. Implementations own their entire
-/// GPU state (pipeline, buffers), created from a [`CustomLayerInit`];
-/// `prepare` runs in the frame's CPU/upload phase (mutable), `draw` is
-/// replayed inside the single MSAA render pass (immutable — the prepared
-/// state must be self-contained by then).
+/// A host-supplied render contribution, drawn by Run: it hands its draw programs once (`programs`), prepares each
+/// frame on the CPU (`prepare`, mutable) and draws its programs into the frame's ground (`draw`, immutable — the
+/// prepared state must be self-contained by then).
 pub trait CustomLayer: MaybeSend {
     /// The phase this layer's draw joins. Declared once — sampled at every
     /// frame's registration, but expected to be constant.
@@ -83,9 +78,33 @@ pub trait CustomLayer: MaybeSend {
         CustomPhase::Overlay
     }
 
-    /// Per-frame CPU work: uniform/vertex uploads, animation state.
+    /// The draw programs it draws with, made for `init`: numbered from 0 in the order given, as
+    /// [`CustomDraw::draw`] names them.
+    fn programs(&self, init: &CustomLayerInit) -> Vec<vermeer_passes::program::DrawProgram>;
+
+    /// Per-frame CPU work: what its draws will carry, animation state.
     fn prepare(&mut self, ctx: &CustomFrameCtx);
 
-    /// Record draws into the shared MSAA pass.
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>);
+    /// Draw its programs into the frame's ground: a ground layer in the tile stack's order on the frame's depth, an
+    /// overlay layer after the ground, below icons, text and markers.
+    fn draw(&self, frame: &mut CustomDraw<'_>) -> Result<(), crate::error::RenderError>;
+}
+
+pub use super::run_passes::CustomDraw;
+/// What a custom layer's programs and draws are made of (Run, munch's `vermeer-passes`).
+pub use vermeer_passes::program::DrawProgram;
+pub use vermeer_passes::run::{Bind, DrawCall};
+
+impl CustomLayerInit {
+    /// **A draw program's manifest for this frame**: `vertex` and `fragment` entry points, drawing into the frame's
+    /// colour at its samples, premultiplied `over` what is beneath; with `ground`, testing and writing the frame's
+    /// depth (less or equal), as the built-in ground layers do.
+    pub fn draw_manifest(&self, name: &str, vertex: &str, fragment: &str, ground: bool) -> String {
+        let target = super::run_passes::manifest_format(self.color_format).unwrap_or_else(|e| panic!("{e}"));
+        let depth = if ground { r#","depth":"depth32float","depth_compare":"less_equal","depth_write":true"# } else { "" };
+        format!(
+            r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{},"blend":"over"{depth}}}"#,
+            self.sample_count
+        )
+    }
 }

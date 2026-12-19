@@ -2,22 +2,17 @@
 //! line strokes — they're already triangulated by lyon at tessellation
 //! time, so the GPU just sees position+color triangles.
 
-use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::{scene::Scene, tessellate::VectorVertex, tile::TileId};
+use crate::{scene::Scene, tile::TileId};
 
 use super::terrain::TerrainCache;
 use super::vector_cache::VectorMeshCache;
 
-/// wgpu's `min_uniform_buffer_offset_alignment` is 256 on every backend we
-/// target. We pad each per-tile uniform out to this so they can be bound
-/// with dynamic offsets without violating alignment.
-pub(crate) const TILE_UNIFORM_STRIDE: u64 = 256;
-/// Total bytes carved out for the per-tile uniform buffer. Allows up to
-/// `MAX_TILES_PER_FRAME` tiles drawn per frame.
-const MAX_TILES_PER_FRAME: u64 = 256;
+/// A tile's block in the storage array Run's vector program reads by slot: the WGSL `TileUniform` (60 bytes) at its
+/// array stride (rounded up to its 16-byte alignment).
+const TILE_STRIDE: usize = 64;
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -32,237 +27,52 @@ struct CameraUniform {
     params: [f32; 4],
 }
 
-/// The only data the GPU reads per draw — 4 bytes. We bind 256-byte
-/// slices (the dynamic-offset alignment requirement) but only fill the
-/// first 4 bytes; the rest is left zero.
-#[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable)]
-struct TileUniform {
-    /// 0.0 → tile is invisible, 1.0 → fully faded in.
-    tile_alpha: f32,
+/// One call of Run's vector pass: the tile at `slot` of the frame's blocks, drawn from its mesh (`index_count` of its
+/// indices) and draped on its DEM (`None`: the flat placeholder, no terrain under it).
+pub(crate) struct VectorDraw {
+    pub(crate) slot: u32,
+    pub(crate) vertices: vermeer_passes::run::Memory,
+    pub(crate) indices: vermeer_passes::run::Memory,
+    pub(crate) index_count: u32,
+    pub(crate) dem: Option<vermeer_passes::run::Memory>,
 }
 
-/// Output of [`VectorPipeline::prepare`]: the ordered tile draw list.
-/// Index `i` in `tiles` was assigned the per-tile uniform slot at
-/// dynamic offset `i * TILE_UNIFORM_STRIDE` — `draw` replays the same
-/// offsets. No references into the cache; `draw` re-looks tiles up
-/// immutably via `peek`.
+/// Output of [`VectorPipeline::prepare`]: what Run's vector pass draws: the camera block, the tiles' blocks (written
+/// to `tiles` for this frame) and a call a tile that has geometry.
 pub(crate) struct PreparedVector {
-    /// `(mesh_tile, dem_source_tile)` per draw slot. Index `i` lines up with
-    /// the per-tile uniform at `i * TILE_UNIFORM_STRIDE`. `dem_source_tile` is
-    /// the DEM tile `draw` binds for draping — the mesh tile itself or a cached
-    /// ancestor (deep zoom) — or `None` when no terrain covers it (the flat
-    /// placeholder is bound and the shader leaves the line at z=0).
-    tiles: Vec<(TileId, Option<TileId>)>,
+    pub(crate) camera: Vec<u8>,
+    pub(crate) tiles: vermeer_passes::run::Memory,
+    pub(crate) draws: Vec<VectorDraw>,
 }
 
 pub(crate) struct VectorPipeline {
-    pipeline: wgpu::RenderPipeline,
-    camera_buffer: wgpu::Buffer,
-    camera_bind_group: wgpu::BindGroup,
-    tile_uniform_buffer: wgpu::Buffer,
-    tile_bind_group: wgpu::BindGroup,
+    /// The frame's tile blocks: written each frame, read by Run's vector program by slot.
+    tiles_buffer: wgpu::Buffer,
+    tiles: vermeer_passes::run::Memory,
+    capacity: usize,
+    account: vermeer_gpu::Account,
     queue: crate::upload::UploadQueue,
 }
 
+/// A storage buffer for `capacity` tile blocks, made through `account`, and the same as Run memory.
+fn tile_storage(account: &vermeer_gpu::Account, capacity: usize) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+    let owned = account.buffer(&wgpu::BufferDescriptor {
+        label: Some("turbomap-vector-tiles"),
+        size: (capacity * TILE_STRIDE) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+}
+
 impl VectorPipeline {
-    pub(crate) fn new(
-        device: Arc<wgpu::Device>,
-        queue: crate::upload::UploadQueue,
-        surface_format: wgpu::TextureFormat,
-        // Shared terrain DEM bind-group layout (group 2) so vector
-        // features can drape onto the 3D terrain. Bound per tile at draw.
-        terrain_bgl: &wgpu::BindGroupLayout,
-    ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-vector-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("vector_shader.wgsl").into()),
-        });
-
-        let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-vector-camera-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-
-        // Per-tile bind group: one f32 alpha per draw, bound with a dynamic
-        // offset so we can pack all visible-tile alphas into a single
-        // buffer and switch between them with cheap offset changes.
-        // WGSL aligns uniform structs to 16 bytes; declare that as the
-        // minimum binding size even though our Rust `TileUniform` is just
-        // 4 bytes of useful data. The buffer is sub-allocated at
-        // TILE_UNIFORM_STRIDE (256) intervals to satisfy
-        // `min_uniform_buffer_offset_alignment`, but the shader's binding
-        // *view* is 16 bytes wide.
-        // tile_alpha(4) + use_paint_color(4) + dash(8) + paint_color vec4(16)
-        // + origin vec2(8) + span(4) + width_scale(4) + dem_uv_origin vec2(8)
-        // + dem_uv_size(4) + pad(4) → rounds to 64 (vec4 16-byte alignment).
-        const WGSL_TILE_UNIFORM_BYTES: u64 = 64;
-        let tile_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-vector-tile-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                // The vertex stage reads the tile origin/span placement;
-                // the fragment stage reads alpha/paint/dash.
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: std::num::NonZeroU64::new(WGSL_TILE_UNIFORM_BYTES),
-                },
-                count: None,
-            }],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-vector-layout"),
-            bind_group_layouts: &[Some(&camera_bgl), Some(&tile_bgl), Some(terrain_bgl)],
-            immediate_size: 0,
-        });
-
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<VectorVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                // base: [f32; 2] @ 0 — world centerline.
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                // normal: [f32; 2] @ 8 — unit world normal.
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 8,
-                    shader_location: 1,
-                },
-                // width_px: f32 @ 16.
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 16,
-                    shader_location: 2,
-                },
-                // color: [u8; 4] Unorm @ 20.
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Unorm8x4,
-                    offset: 20,
-                    shader_location: 3,
-                },
-                // edge_pos: [u8; 4] Unorm @ 24 — shader reads .x.
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Unorm8x4,
-                    offset: 24,
-                    shader_location: 4,
-                },
-                // dist: f32 @ 28 — world arc length for dash patterns.
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 28,
-                    shader_location: 5,
-                },
-                // z: f32 @ 32 — world height (0 for flat features).
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 32,
-                    shader_location: 6,
-                },
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-vector-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Depth-tested (LessEqual + write), like the ground raster. Flat
-            // geometry sits at z=0 == the ground depth, so equal-depth fills
-            // still composite in painter (layer) order — byte-identical to
-            // the old no-depth path. Extruded geometry (3D buildings, z>0)
-            // then self-occludes correctly: near roofs/walls over far ones,
-            // and the building hides the ground beneath it. Text/markers
-            // stay on `overlay_depth_state` (Always) so labels ride on top.
-            // Always-on-top (no depth test/write). The geometry still drapes onto
-            // the terrain in the vertex shader, but a depth-tested draped line
-            // z-fights the terrain mesh it sits on (the line samples a coarser
-            // ancestor DEM than the mesh, so their z never exactly agrees) — that
-            // was the marker/line flicker in 3D. Drawing on top trades hill
-            // occlusion for a stable, always-visible overlay, matching markers.
-            depth_stencil: Some(super::overlay_depth_state()),
-            multisample: super::multisample_state(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-vector-camera"),
-            size: std::mem::size_of::<CameraUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-vector-camera-bg"),
-            layout: &camera_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }],
-        });
-
-        let tile_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-vector-tile-uniforms"),
-            size: TILE_UNIFORM_STRIDE * MAX_TILES_PER_FRAME,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let tile_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-vector-tile-bg"),
-            layout: &tile_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &tile_uniform_buffer,
-                    offset: 0,
-                    size: std::num::NonZeroU64::new(WGSL_TILE_UNIFORM_BYTES),
-                }),
-            }],
-        });
-
-        Self {
-            pipeline,
-            camera_buffer,
-            camera_bind_group,
-            tile_uniform_buffer,
-            tile_bind_group,
-            queue,
-        }
+    /// The vector layer's state: its tile blocks, written each frame through `account`'s buffer.
+    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
+        let capacity = 64;
+        let (tiles_buffer, tiles) = tile_storage(&account, capacity);
+        Self { tiles_buffer, tiles, capacity, account, queue }
     }
 
-    /// CPU half of a frame: camera + per-tile uniform writes (fade
-    /// alpha, paint override at the same dynamic offsets `draw` will
-    /// bind) and LRU touches for every tile in the draw list.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         &mut self,
@@ -300,8 +110,7 @@ impl VectorPipeline {
                 terrain_halo_uv,
             ],
         };
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        let camera_block = bytemuck::bytes_of(&uniform).to_vec();
 
         // Lines thin out at a grazing tilt; widen them with pitch so a draped
         // route/track stays legible in 3D. ×1 at pitch 0 (the 2D map is
@@ -346,7 +155,7 @@ impl VectorPipeline {
         let mut ordered: Vec<(TileId, f32)> = ancestors.into_iter().map(|a| (a, 1.0)).collect();
         ordered.extend(to_draw);
         let to_draw = ordered;
-        let draw_count = to_draw.len().min(MAX_TILES_PER_FRAME as usize);
+        let draw_count = to_draw.len();
 
         // Pack per-tile uniforms into the shared buffer at aligned offsets.
         // Each tile's slot also carries the DEM source it drapes onto, resolved
@@ -358,9 +167,9 @@ impl VectorPipeline {
                 None => (0.0f32, [0.0; 4]),
             };
             let (dash_len, gap_len) = dash.unwrap_or((0.0, 0.0));
-            let mut bytes = vec![0u8; draw_count * TILE_UNIFORM_STRIDE as usize];
-            for (i, (tile, alpha)) in to_draw.iter().take(draw_count).enumerate() {
-                let off = i * TILE_UNIFORM_STRIDE as usize;
+            let mut bytes = vec![0u8; draw_count * TILE_STRIDE];
+            for (i, (tile, alpha)) in to_draw.iter().enumerate() {
+                let off = i * TILE_STRIDE;
                 bytes[off..off + 4].copy_from_slice(&alpha.to_le_bytes());
                 bytes[off + 4..off + 8].copy_from_slice(&use_paint.to_le_bytes());
                 // dash_len / gap_len fill the 8..16 slot before paint_color.
@@ -397,75 +206,35 @@ impl VectorPipeline {
                 bytes[off + 56..off + 60].copy_from_slice(&dem_uv_size.to_le_bytes());
                 dem_sources.push(dem_src);
             }
-            self.queue
-                .write_buffer(&self.tile_uniform_buffer, 0, &bytes);
+            if draw_count > self.capacity {
+                let mut capacity = self.capacity.max(1);
+                while capacity < draw_count {
+                    capacity *= 2;
+                }
+                (self.tiles_buffer, self.tiles) = tile_storage(&self.account, capacity);
+                self.capacity = capacity;
+            }
+            self.queue.write_buffer(&self.tiles_buffer, 0, &bytes);
         }
 
-        // Touch every drawn tile so the LRU can't evict it before the
-        // draw phase; `draw` then uses read-only `peek` lookups.
-        // Touch best-effort (keeps the tile resident through the draw). The
-        // tile stays in the list either way so its index keeps lining up with
-        // the per-tile uniform offsets written above; `draw` skips a slot whose
-        // mesh is gone rather than panic.
-        let tiles: Vec<(TileId, Option<TileId>)> = to_draw
-            .iter()
-            .take(draw_count)
-            .enumerate()
-            .map(|(i, (tile, _))| {
-                let _ = cache.get(*tile);
-                // `dem_sources` is index-aligned with the uniform slots; default
-                // to `None` (flat placeholder) if it wasn't populated.
-                (*tile, dem_sources.get(i).copied().flatten())
-            })
-            .collect();
-        PreparedVector { tiles }
-    }
-
-    /// GPU half of the frame: replay the prepared tile list inside the
-    /// Map's single render pass, binding the per-tile uniforms written
-    /// by `prepare` at the same dynamic offsets.
-    pub(crate) fn draw(
-        &self,
-        prepared: &PreparedVector,
-        cache: &VectorMeshCache,
-        // Terrain DEM (for draping) + the zero-elevation placeholder bound
-        // when no terrain is registered or the exact tile isn't resident.
-        terrain: Option<&TerrainCache>,
-        placeholder_dem: &wgpu::BindGroup,
-        pass: &mut wgpu::RenderPass<'_>,
-    ) {
-        if prepared.tiles.is_empty() {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.camera_bind_group, &[]);
-
-        for (idx, (tile, dem_src)) in prepared.tiles.iter().enumerate() {
-            // The LRU can evict between prepare and draw under budget pressure;
-            // skip this slot rather than panic (its uniform offset is keyed on
-            // `idx`, which is stable, so the remaining tiles still draw right).
-            let Some(entry) = cache.peek(*tile) else {
-                continue;
-            };
+        // Each drawn tile's mesh and DEM as Run memory, held by the frame from here; a tile with no geometry draws
+        // nothing (its slot stays, so the slots keep lining up with the blocks written above).
+        let mut draws = Vec::with_capacity(draw_count);
+        for (i, (tile, _)) in to_draw.iter().enumerate() {
+            let entry = cache.get(*tile).unwrap_or_else(|| panic!("vector tile {tile:?} was resolved this frame and nothing evicts while a frame is prepared"));
             if entry.index_count == 0 {
                 continue;
             }
-            let offset = (idx as u64 * TILE_UNIFORM_STRIDE) as u32;
-            pass.set_bind_group(1, &self.tile_bind_group, &[offset]);
-            // Drape: bind the DEM source `prepare` resolved (the tile itself or
-            // a cached ancestor), whose sub-UV is baked into this slot's uniform.
-            // Fall back to the flat placeholder if it was evicted since prepare
-            // or no terrain covers it (the shader then leaves the line at z=0).
-            let dem = match (*dem_src, terrain) {
-                (Some(s), Some(t)) => t.exact_bind_group(s).unwrap_or(placeholder_dem),
-                _ => placeholder_dem,
+            let (vertices, indices, index_count) = (entry.vertices.clone(), entry.indices.clone(), entry.index_count);
+            let dem = match (dem_sources.get(i).copied().flatten(), terrain.as_deref_mut()) {
+                (Some(src), Some(t)) => t.get_entry(src).map(|e| e.memory.clone()),
+                _ => None,
             };
-            pass.set_bind_group(2, dem, &[]);
-            pass.set_vertex_buffer(0, entry.vertex_buffer.slice(..));
-            pass.set_index_buffer(entry.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..entry.index_count, 0, 0..1);
+            draws.push(VectorDraw { slot: i as u32, vertices, indices, index_count, dem });
         }
+        PreparedVector { camera: camera_block, tiles: self.tiles.clone(), draws }
     }
+
 }
 
 /// Smoothstep ramp `[0, fade_in_secs)` → `[0, 1)`; `>= fade_in_secs` ⇒ 1.

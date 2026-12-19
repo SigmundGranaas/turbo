@@ -32,20 +32,24 @@ struct Globals {
     meters_to_world: f32,
 };
 
+// Drawn by Run (`run_passes`): one call a tile, each reading its own DEM (`dem_tex`), the tile's placement read
+// from `tiles` at the call's first vertex (call i starts at vertex i * VERTICES), the grid's vertex worked out
+// from the vertex index in the order the old index buffer listed it.
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
 @group(0) @binding(1) var<uniform> globals: Globals;
-@group(1) @binding(0) var dem_tex: texture_2d<f32>;
-@group(1) @binding(1) var dem_samp: sampler;
+@group(0) @binding(2) var dem_tex: texture_2d<f32>;
+@group(0) @binding(3) var dem_samp: sampler;
 
-struct VertexInput {
-    @location(0) corner: vec2<f32>, // unit-quad corner [0, 1]
+struct Tile {
+    world_origin: vec2<f32>,
+    world_size: f32,
+    alpha: f32,
 };
+@group(0) @binding(4) var<storage, read> tiles: array<Tile>;
 
-struct InstanceInput {
-    @location(1) world_origin: vec2<f32>,
-    @location(2) world_size: f32,
-    @location(3) alpha: f32,
-};
+// A 17 x 17 vertex grid: 16 x 16 cells, two triangles each, 6 vertices a cell.
+const GRID: u32 = 16u;
+const VERTICES: u32 = 1536u;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -54,13 +58,22 @@ struct VertexOutput {
 };
 
 @vertex
-fn vs_main(in: VertexInput, inst: InstanceInput) -> VertexOutput {
-    let world = inst.world_origin + in.corner * inst.world_size;
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let inst = tiles[index / VERTICES];
+    let k = index % VERTICES;
+    let cell = k / 6u;
+    // The cell's two triangles as the old index buffer listed them, CCW from the top left:
+    // (here, right, diagonal), (here, diagonal, down).
+    let c = k % 6u;
+    let step = vec2<u32>(select(0u, 1u, c == 1u || c == 2u || c == 4u), select(0u, 1u, c == 2u || c == 4u || c == 5u));
+    let corner = vec2<f32>(vec2<u32>(cell % GRID, cell / GRID) + step) / f32(GRID);
+
+    let world = inst.world_origin + corner * inst.world_size;
     // Same UV inset as before — sample the texture's non-halo
     // interior so adjacent tiles agree on edge heights.
     let lo = vec2<f32>(globals.halo_uv);
     let hi = vec2<f32>(1.0 - globals.halo_uv);
-    let uv = mix(lo, hi, in.corner);
+    let uv = mix(lo, hi, corner);
 
     // Sample the DEM at this vertex's UV and displace world z by the
     // elevation (.r is metres — decoded at ingest; no-data is already
@@ -120,5 +133,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let intensity = clamp(dot(normal, globals.sun_dir), 0.0, 1.0);
 
     let color = mix(globals.shadow_color.rgb, globals.highlight_color.rgb, intensity);
-    return vec4<f32>(color, globals.opacity * in.alpha);
+    // Premultiplied, laid over what is beneath (Run's `over`): what straight-alpha blending drew.
+    let a = globals.opacity * in.alpha;
+    return vec4<f32>(color * a, a);
 }

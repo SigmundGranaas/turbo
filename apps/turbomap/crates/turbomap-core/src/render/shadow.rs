@@ -18,7 +18,6 @@
 //! re-assembled only when the camera settles in a new region, or the sun /
 //! resident DEM change — so its CPU cost stays off the pan path.
 
-use std::sync::Arc;
 
 /// Per-side resolution of the heightfield grid. Higher = finer occluders (and a
 /// larger CPU re-assembly when it re-centres). The per-fragment march keeps the
@@ -36,12 +35,6 @@ pub(crate) const HEIGHT_DIM: usize = 256;
 /// `R32Float` is sampled *unfiltered* (nearest) so it needs no `FLOAT32_FILTERABLE`
 /// device feature — the per-pixel march gives crisp edges without bilinear relief.
 pub(crate) struct ShadowMap {
-    /// Raster `@group(3)` layout: heightfield (0,1) **plus** the world-locked AO
-    /// field (2,3). The shadow march reads the heightfield; the AO is sampled
-    /// (filtered) for the ambient term. See [`super::ao`].
-    pub(crate) layout: Arc<wgpu::BindGroupLayout>,
-    /// Bind group for that layout — what each raster draw binds at `@group(3)`.
-    pub(crate) bind_group: wgpu::BindGroup,
     texture: wgpu::Texture,
     /// The heightfield as Run memory: what Run's ambient-occlusion bake reads by texel.
     pub(crate) height: vermeer_passes::run::Memory,
@@ -53,48 +46,7 @@ pub(crate) struct ShadowMap {
 }
 
 impl ShadowMap {
-    pub(crate) fn new(device: &wgpu::Device, account: &vermeer_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
-        let layout = Arc::new(
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("turbomap-shadow-bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            // Unfiltered float — no FLOAT32_FILTERABLE needed.
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                        count: None,
-                    },
-                    // AO field: filterable, so the terrain samples it smoothly.
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            }),
-        );
+    pub(crate) fn new(account: &vermeer_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
         let texture = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-shadow-heightfield"),
             size: wgpu::Extent3d {
@@ -146,56 +98,7 @@ impl ShadowMap {
                 depth_or_array_layers: 1,
             },
         );
-        let view = texture.create_view(&Default::default());
-        let ao_view = ao_texture.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-shadow-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-        // Filtering sampler for the AO field so it reads smoothly (the grid is
-        // coarse relative to the screen).
-        let ao_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-ao-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-shadow-bg"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&ao_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&ao_sampler),
-                },
-            ],
-        });
-        drop((view, ao_view));
         Self {
-            layout,
-            bind_group,
             texture: wgpu::Texture::clone(&texture),
             height: vermeer_passes::run::Memory::texture(texture),
             ao: vermeer_passes::run::Memory::texture(ao_texture),

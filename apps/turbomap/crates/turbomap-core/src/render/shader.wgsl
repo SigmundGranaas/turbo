@@ -71,24 +71,31 @@ struct Globals {
     _pad1: vec2<f32>,
 };
 
+// Drawn by Run (`run_passes`): one bind group; a call a (basemap texture, DEM tile) batch, each reading its own
+// `tile_tex` and `dem_tex`; one linear, clamped sampler for every filtered read. The mesh (its vertices, the index
+// list that orders them) and the batch's instances are read from storage: call i's vertices start at
+// `first_instance * index_count`, so the vertex index says both the instance base and the place in the index list.
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
 @group(0) @binding(1) var<uniform> globals: Globals;
-@group(1) @binding(0) var tile_tex: texture_2d<f32>;
-@group(1) @binding(1) var tile_sampler: sampler;
-@group(2) @binding(0) var dem_tex: texture_2d<f32>;
-@group(2) @binding(1) var dem_samp: sampler;
+@group(0) @binding(2) var tile_tex: texture_2d<f32>;
+@group(0) @binding(3) var dem_tex: texture_2d<f32>;
+@group(0) @binding(6) var samp: sampler;
+// The mesh: three floats a vertex (corner x, y; skirt), and the index list over it.
+@group(0) @binding(7) var<storage, read> mesh: array<f32>;
+@group(0) @binding(8) var<storage, read> mesh_indices: array<u32>;
+// The frame's instances: eleven floats each, as the CPU's `Instance` lays them (world_origin x, y; world_size;
+// alpha; uv_origin x, y; uv_size; dem_uv_origin x, y; dem_uv_size; pad).
+@group(0) @binding(9) var<storage, read> instances: array<f32>;
 // Frame-global terrain HEIGHTFIELD (world-z elevation, R32Float), assembled
 // across tiles on the CPU and centred on the camera. The fragment shader marches
 // it toward the sun per-pixel every frame to cast shadows — this is what lets a
 // peak in one tile shadow a valley in another (the per-tile DEM at group 2 can't
 // reach across), and computing it per-fragment makes the shadow sharp + stable
 // under pan (no precomputed low-res visibility texture to go stale).
-@group(3) @binding(0) var height_tex: texture_2d<f32>;
-@group(3) @binding(1) var height_samp: sampler;
+@group(0) @binding(4) var height_tex: texture_2d<f32>;
 // World-locked baked ambient-occlusion field (see render/ao.rs): accumulated sky
 // occlusion in [0,1] over the same grid + extent as the heightfield. Filterable.
-@group(3) @binding(2) var ao_tex: texture_2d<f32>;
-@group(3) @binding(3) var ao_samp: sampler;
+@group(0) @binding(5) var ao_tex: texture_2d<f32>;
 
 // Heightfield resolution — must match `render::shadow::HEIGHT_DIM`. The march
 // bilinearly interpolates the field (the texture is R32Float / unfiltered, so we
@@ -215,7 +222,7 @@ const AO_STRENGTH: f32 = 0.85;
 // (Rg16Float — the ingest codec already resolved encoding + no-data), so a
 // sample IS the elevation; no per-fragment decode.
 fn elev_at(uv: vec2<f32>) -> f32 {
-    return textureSampleLevel(dem_tex, dem_samp, uv, 0.0).r;
+    return textureSampleLevel(dem_tex, samp, uv, 0.0).r;
 }
 
 // One AO ring tap: the clamped horizon tangent (rise/run) of a neighbour. Only
@@ -230,30 +237,30 @@ fn ao_tap(uv: vec2<f32>, center_m: f32, run_world: f32, zscale: f32) -> f32 {
 
 struct VertexInput {
     // Unit-quad corner, in [0, 1].
-    @location(0) corner: vec2<f32>,
+    corner: vec2<f32>,
     // Skirt depth as a fraction of tile world-size (0 for grid verts). The
     // perimeter curtain verts share an edge vertex's xy + UV but hang down in
     // world-z by this fraction, covering mixed-LOD T-junction cracks.
-    @location(8) skirt: f32,
+    skirt: f32,
 };
 
 struct InstanceInput {
     // Where this tile lives in world space.
-    @location(1) world_origin: vec2<f32>,
-    @location(2) world_size: f32,
+    world_origin: vec2<f32>,
+    world_size: f32,
     // Where this tile samples from in the bound basemap texture (for
     // parent fallback: sample a sub-rect of an ancestor's texture).
-    @location(3) uv_origin: vec2<f32>,
-    @location(4) uv_size: f32,
+    uv_origin: vec2<f32>,
+    uv_size: f32,
     // Per-instance alpha multiplier — used to fade newly-loaded
     // tiles in over their parent-fallback ancestor.
-    @location(5) alpha: f32,
+    alpha: f32,
     // Sub-UV into the bound DEM texture. When the DEM is the basemap's
     // own tile, this is `(halo_uv, halo_uv, 1 - 2*halo_uv)`. When the
     // DEM is an ancestor, this narrows the sampled window to the
     // basemap tile's slice of the ancestor's coverage.
-    @location(6) dem_uv_origin: vec2<f32>,
-    @location(7) dem_uv_size: f32,
+    dem_uv_origin: vec2<f32>,
+    dem_uv_size: f32,
 };
 
 struct VertexOutput {
@@ -279,7 +286,20 @@ struct VertexOutput {
 };
 
 @vertex
-fn vs_main(in: VertexInput, inst: InstanceInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    let index_count = arrayLength(&mesh_indices);
+    let v = mesh_indices[index % index_count];
+    let in = VertexInput(vec2<f32>(mesh[3u * v], mesh[3u * v + 1u]), mesh[3u * v + 2u]);
+    let at = 11u * (index / index_count + instance);
+    let inst = InstanceInput(
+        vec2<f32>(instances[at], instances[at + 1u]),
+        instances[at + 2u],
+        vec2<f32>(instances[at + 4u], instances[at + 5u]),
+        instances[at + 6u],
+        instances[at + 3u],
+        vec2<f32>(instances[at + 7u], instances[at + 8u]),
+        instances[at + 9u],
+    );
     let world = inst.world_origin + in.corner * inst.world_size;
 
     // Sample the DEM at this vertex using the per-instance sub-UV.
@@ -405,9 +425,14 @@ fn apply_aerial(rgb: vec3<f32>, world_xy: vec2<f32>, world_z: f32) -> vec3<f32> 
     return mix(rgb, tint, amt);
 }
 
+// Laid over what is beneath (Run's `over`): what straight-alpha blending drew.
+fn premultiplied(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let s = textureSample(tile_tex, tile_sampler, in.tex_uv);
+    let s = textureSample(tile_tex, samp, in.tex_uv);
 
     // Sun-shadow relief shading is gated to "sun mode" (terrain_lit) so the plain
     // 2D→3D switch doesn't darken the scene. Atmospheric distance haze is NOT
@@ -415,7 +440,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // map (density is pitch-gated), so untilted views stay untouched.
     if (globals.terrain_lit < 0.5) {
         let rgb = apply_aerial(s.rgb, in.world_xy, in.world_z);
-        return vec4<f32>(rgb, s.a * in.alpha);
+        return premultiplied(vec4<f32>(rgb, s.a * in.alpha));
     }
 
     // Lambertian relief shading. The ambient floor keeps shadowed
@@ -504,7 +529,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (globals.shadow_inv_size > 0.0) {
         let auv = (in.world_xy - globals.shadow_origin) * globals.shadow_inv_size;
         if (auv.x >= 0.0 && auv.y >= 0.0 && auv.x <= 1.0 && auv.y <= 1.0) {
-            let occ_baked = textureSampleLevel(ao_tex, ao_samp, auv, 0.0).r;
+            let occ_baked = textureSampleLevel(ao_tex, samp, auv, 0.0).r;
             let baked = clamp(1.0 - occ_baked * AO_STRENGTH, 0.0, 1.0);
             let edge = min(min(auv.x, 1.0 - auv.x), min(auv.y, 1.0 - auv.y));
             ao = mix(in.ao, baked, smoothstep(0.0, 0.06, edge));
@@ -558,5 +583,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // the non-lit 3D path uses, so it's identical with or without sun shading.
     rgb = apply_aerial(rgb, in.world_xy, in.world_z);
 
-    return vec4<f32>(rgb, s.a * in.alpha);
+    return premultiplied(vec4<f32>(rgb, s.a * in.alpha));
 }

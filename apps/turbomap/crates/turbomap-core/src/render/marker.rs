@@ -35,7 +35,12 @@ struct MarkerInstance {
 pub(crate) struct PreparedMarkers {
     /// `[start, end)` instance range per segment, aligned with the
     /// `segments` slice passed to `prepare`.
-    spans: Vec<(u32, u32)>,
+    pub(crate) spans: Vec<(u32, u32)>,
+    /// The globals block and the instances (written for this frame) as Run reads them: a circle layer's markers at
+    /// their ground slot are drawn by Run, the host's track (an overlay, above icons and text) by the frame pass until
+    /// the overlays move to Run.
+    pub(crate) globals: Vec<u8>,
+    pub(crate) instances: vermeer_passes::run::Memory,
 }
 
 pub(crate) struct MarkerPipeline {
@@ -43,16 +48,30 @@ pub(crate) struct MarkerPipeline {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     instance_buffer: wgpu::Buffer,
+    instances: vermeer_passes::run::Memory,
     instance_capacity: u64,
     globals_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    device: Arc<wgpu::Device>,
+    account: vermeer_gpu::Account,
     queue: crate::upload::UploadQueue,
+}
+
+/// A buffer for `capacity` markers, made through `account`: read as storage by Run's marker program (the ground
+/// slots) and as instances by the frame pass's (the host's track), and the same as Run memory.
+fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+    let owned = account.buffer(&wgpu::BufferDescriptor {
+        label: Some("turbomap-marker-instance"),
+        size: capacity * std::mem::size_of::<MarkerInstance>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
 }
 
 impl MarkerPipeline {
     pub(crate) fn new(
         device: Arc<wgpu::Device>,
+        account: vermeer_gpu::Account,
         queue: crate::upload::UploadQueue,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
@@ -167,12 +186,7 @@ impl MarkerPipeline {
         });
 
         let instance_capacity = 256u64;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-marker-instance"),
-            size: instance_capacity * std::mem::size_of::<MarkerInstance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
 
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("turbomap-marker-globals"),
@@ -194,10 +208,11 @@ impl MarkerPipeline {
             vertex_buffer,
             index_buffer,
             instance_buffer,
+            instances,
             instance_capacity,
             globals_buffer,
             bind_group,
-            device,
+            account,
             queue,
         }
     }
@@ -211,7 +226,7 @@ impl MarkerPipeline {
         let total: usize = segments.iter().map(|s| s.len()).sum();
         let mut spans = vec![(0u32, 0u32); segments.len()];
         if total == 0 {
-            return PreparedMarkers { spans };
+            return PreparedMarkers { spans, globals: Vec::new(), instances: self.instances.clone() };
         }
         let camera = scene.camera();
         let (vw, vh) = scene.viewport_px();
@@ -244,7 +259,7 @@ impl MarkerPipeline {
             spans[seg] = (start, instances.len() as u32);
         }
         if instances.is_empty() {
-            return PreparedMarkers { spans };
+            return PreparedMarkers { spans, globals: Vec::new(), instances: self.instances.clone() };
         }
 
         let globals = Globals {
@@ -253,24 +268,20 @@ impl MarkerPipeline {
         };
         self.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        let globals = bytemuck::bytes_of(&globals).to_vec();
 
         if (instances.len() as u64) > self.instance_capacity {
             let mut new_cap = self.instance_capacity.max(1);
             while new_cap < instances.len() as u64 {
                 new_cap *= 2;
             }
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("turbomap-marker-instance"),
-                size: new_cap * std::mem::size_of::<MarkerInstance>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            (self.instance_buffer, self.instances) = instance_storage(&self.account, new_cap);
             self.instance_capacity = new_cap;
         }
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
 
-        PreparedMarkers { spans }
+        PreparedMarkers { spans, globals, instances: self.instances.clone() }
     }
 
     /// GPU half of the frame: draw one prepared segment's instances inside

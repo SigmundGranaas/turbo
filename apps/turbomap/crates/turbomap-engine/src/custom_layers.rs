@@ -4,12 +4,13 @@
 //! of tapered streaks whose direction comes from a procedural hash of the
 //! ABSOLUTE world cell (so arrows stay pinned to the ground through pans and
 //! zooms) and whose sway animates with the frame clock. Everything is
-//! GPU-procedural — `prepare` uploads one uniform, the vertex shader
+//! GPU-procedural — `prepare` makes one uniform block, the vertex shader
 //! synthesises every streak from its instance index — so the layer is a
 //! faithful minimal template for real custom layers: one Rust impl + one
 //! WGSL file, portable to every host (plan gate: desktop + web from the
 //! same code).
 
+use turbomap_core::render::custom::{Bind, CustomDraw, DrawCall, DrawProgram};
 use turbomap_core::{CustomFrameCtx, CustomLayer, CustomLayerInit, CustomPhase};
 
 /// On-screen spacing between streaks, in logical pixels.
@@ -32,102 +33,25 @@ struct Uniform {
 }
 
 pub struct FlowFieldLayer {
-    pipeline: wgpu::RenderPipeline,
-    uniform_buf: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
-    queue: turbomap_core::upload::UploadQueue,
+    /// This frame's block, as its program reads it.
+    block: Uniform,
     instances: u32,
 }
 
 impl FlowFieldLayer {
-    pub fn new(init: &CustomLayerInit) -> Self {
-        let device = &init.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-flow-field"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("flow_field.wgsl").into()),
-        });
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-flow-field-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-flow-field-layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-flow-field-pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: init.color_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Overlay contribution: the MSAA pass has a depth attachment, so
-            // the pipeline must declare one — but streaks float above the
-            // scene: never test, never write.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: init.depth_format,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: init.sample_count,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-flow-field-uniform"),
-            size: std::mem::size_of::<Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-flow-field-bg"),
-            layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buf.as_entire_binding(),
-            }],
-        });
-        Self {
-            pipeline,
-            uniform_buf,
-            bind_group,
-            queue: init.queue.clone(),
-            instances: 0,
-        }
+    pub fn new(_init: &CustomLayerInit) -> Self {
+        Self { block: bytemuck::Zeroable::zeroed(), instances: 0 }
     }
 }
 
 impl CustomLayer for FlowFieldLayer {
     fn phase(&self) -> CustomPhase {
         CustomPhase::Overlay
+    }
+
+    fn programs(&self, init: &CustomLayerInit) -> Vec<DrawProgram> {
+        let manifest = init.draw_manifest("flow-field", "vs_main", "fs_main", false);
+        vec![DrawProgram::new(include_str!("flow_field.wgsl"), &manifest).unwrap_or_else(|e| panic!("the flow-field program: {e}"))]
     }
 
     fn prepare(&mut self, ctx: &CustomFrameCtx) {
@@ -161,17 +85,15 @@ impl CustomLayer for FlowFieldLayer {
             // A readable teal, translucent so the basemap shows through.
             color: [0.05, 0.45, 0.5, 0.55],
         };
-        self.queue
-            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
+        self.block = u;
     }
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw(&self, frame: &mut CustomDraw<'_>) -> Result<(), turbomap_core::error::RenderError> {
         if self.instances == 0 {
-            return;
+            return Ok(());
         }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
         // 6 vertices per streak (two triangles), synthesised in the shader.
-        pass.draw(0..6, 0..self.instances);
+        let calls = vec![DrawCall { vertices: 6, instances: self.instances, first_vertex: 0 }];
+        frame.draw(0, vec![(0, Bind::Uniform(bytemuck::bytes_of(&self.block).to_vec()))], calls)
     }
 }

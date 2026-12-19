@@ -5,7 +5,6 @@
 //! thickenable. The tube floats a touch above the terrain surface and is
 //! depth-tested, so hills in front occlude it like a real object.
 
-use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -35,147 +34,39 @@ pub(crate) struct RouteVertex {
 }
 
 pub(crate) struct RoutePipeline {
-    pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    /// The combined tube mesh and its index list, as Run reads them: written when the routes change.
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
+    pub(crate) vertices: vermeer_passes::run::Memory,
+    pub(crate) indices: vermeer_passes::run::Memory,
     vertex_capacity: u64,
     index_capacity: u64,
     index_count: u32,
-    device: Arc<wgpu::Device>,
+    account: vermeer_gpu::Account,
     queue: crate::upload::UploadQueue,
 }
 
+/// A storage buffer of `bytes`, made through `account`, and the same as Run memory.
+fn storage(account: &vermeer_gpu::Account, label: &'static str, bytes: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+    let owned = account.buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.max(4),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+}
+
 impl RoutePipeline {
-    pub(crate) fn new(
-        device: Arc<wgpu::Device>,
-        queue: crate::upload::UploadQueue,
-        surface_format: wgpu::TextureFormat,
-    ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-route-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("route_shader.wgsl").into()),
-        });
-
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-route-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-route-layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<RouteVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x3,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x3,
-                    offset: 12,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Unorm8x4,
-                    offset: 24,
-                    shader_location: 2,
-                },
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-route-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            // Cull back faces so the tube's far wall doesn't overdraw the near one.
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            // A real 3D object: depth-tested + written, so terrain in front
-            // occludes it and it self-occludes correctly.
-            depth_stencil: Some(super::ground_depth_state()),
-            multisample: super::multisample_state(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-route-uniform"),
-            size: std::mem::size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-route-bg"),
-            layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        let vertex_capacity = 1024u64;
-        let index_capacity = 2048u64;
-        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-route-vb"),
-            size: vertex_capacity * std::mem::size_of::<RouteVertex>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-route-ib"),
-            size: index_capacity * std::mem::size_of::<u32>() as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        Self {
-            pipeline,
-            uniform_buffer,
-            bind_group,
-            vertex_buffer,
-            index_buffer,
-            vertex_capacity,
-            index_capacity,
-            index_count: 0,
-            device,
-            queue,
-        }
+    /// The route tubes' state: their mesh, made through `account` and written when the routes change.
+    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
+        let (vertex_capacity, index_capacity) = (1024u64, 4096u64);
+        let (vertex_buffer, vertices) = storage(&account, "turbomap-route-vertices", vertex_capacity * std::mem::size_of::<RouteVertex>() as u64);
+        let (index_buffer, indices) = storage(&account, "turbomap-route-indices", index_capacity * 4);
+        Self { vertex_buffer, index_buffer, vertices, indices, vertex_capacity, index_capacity, index_count: 0, account, queue }
     }
 
-    /// Replace the mesh (grows the GPU buffers when needed). Empty clears it.
+    /// Replace the mesh (grows the buffers when needed). Empty clears it.
     pub(crate) fn upload(&mut self, vertices: &[RouteVertex], indices: &[u32]) {
         self.index_count = indices.len() as u32;
         if vertices.is_empty() || indices.is_empty() {
@@ -184,21 +75,12 @@ impl RoutePipeline {
         }
         if vertices.len() as u64 > self.vertex_capacity {
             self.vertex_capacity = (vertices.len() as u64).next_power_of_two();
-            self.vertex_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("turbomap-route-vb"),
-                size: self.vertex_capacity * std::mem::size_of::<RouteVertex>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            (self.vertex_buffer, self.vertices) =
+                storage(&self.account, "turbomap-route-vertices", self.vertex_capacity * std::mem::size_of::<RouteVertex>() as u64);
         }
         if indices.len() as u64 > self.index_capacity {
             self.index_capacity = (indices.len() as u64).next_power_of_two();
-            self.index_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("turbomap-route-ib"),
-                size: self.index_capacity * std::mem::size_of::<u32>() as u64,
-                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            (self.index_buffer, self.indices) = storage(&self.account, "turbomap-route-indices", self.index_capacity * 4);
         }
         self.queue
             .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(vertices));
@@ -206,12 +88,16 @@ impl RoutePipeline {
             .write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(indices));
     }
 
-    /// Draw the index range `[start, end)` of the combined mesh — one tube's
-    /// slice (its stack slot) or any concatenation of slices. Clamped to the
-    /// uploaded mesh; empty/degenerate ranges no-op.
+    /// The index range `[start, end)` of the combined mesh clamped to what is uploaded — one tube's slice (its stack
+    /// slot) or a concatenation of slices — `None` when nothing of it is.
+    pub(crate) fn range(&self, range: std::ops::Range<u32>) -> Option<std::ops::Range<u32>> {
+        let (start, end) = (range.start.min(self.index_count), range.end.min(self.index_count));
+        (start < end).then_some(start..end)
+    }
+
+    /// The block a draw of the tubes reads: its camera, extrusion and light.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn draw(
-        &self,
+    pub(crate) fn block(
         view_proj: [[f32; 4]; 4],
         origin_delta: [f32; 2],
         ppw: f32,
@@ -220,33 +106,18 @@ impl RoutePipeline {
         sun_dir: [f32; 3],
         ambient: f32,
         light_color: [f32; 3],
-        range: std::ops::Range<u32>,
-        pass: &mut wgpu::RenderPass<'_>,
-    ) {
-        let start = range.start.min(self.index_count);
-        let end = range.end.min(self.index_count);
-        if start >= end {
-            return;
-        }
-        self.queue.write_buffer(
-            &self.uniform_buffer,
-            0,
-            bytemuck::bytes_of(&Uniforms {
-                view_proj,
-                origin_delta,
-                _pad0: [0.0; 2],
-                extrude: [ppw, radius_px, lift, 0.0],
-                sun_dir,
-                ambient,
-                light_color,
-                _pad1: 0.0,
-            }),
-        );
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(start..end, 0, 0..1);
+    ) -> Vec<u8> {
+        bytemuck::bytes_of(&Uniforms {
+            view_proj,
+            origin_delta,
+            _pad0: [0.0; 2],
+            extrude: [ppw, radius_px, lift, 0.0],
+            sun_dir,
+            ambient,
+            light_color,
+            _pad1: 0.0,
+        })
+        .to_vec()
     }
 }
 

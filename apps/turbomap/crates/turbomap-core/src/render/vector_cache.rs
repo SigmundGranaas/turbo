@@ -3,10 +3,8 @@
 //! immutable vertex+index buffer pair.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use web_time::Instant;
 
-use wgpu::util::DeviceExt;
 
 use crate::{
     spatial_index::SpatialIndex,
@@ -15,8 +13,9 @@ use crate::{
 };
 
 pub(crate) struct VectorEntry {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
+    /// The tile's mesh as Run memory: its vertices (nine words each) and its index list, read by Run's vector program.
+    pub vertices: vermeer_passes::run::Memory,
+    pub indices: vermeer_passes::run::Memory,
     pub index_count: u32,
     pub labels: Vec<LabelRequest>,
     pub icons: Vec<IconRequest>,
@@ -37,17 +36,18 @@ pub(crate) struct VectorMeshCache {
     lru: VecDeque<TileId>,
     bytes_used: usize,
     budget_bytes: usize,
-    device: Arc<wgpu::Device>,
+    /// What the tiles' meshes are made through and charged to: a cache's memory.
+    account: vermeer_gpu::Account,
 }
 
 impl VectorMeshCache {
-    pub(crate) fn new(device: Arc<wgpu::Device>, budget_bytes: usize) -> Self {
+    pub(crate) fn new(account: vermeer_gpu::Account, budget_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
             lru: VecDeque::new(),
             bytes_used: 0,
             budget_bytes,
-            device,
+            account,
         }
     }
 
@@ -128,8 +128,8 @@ impl VectorMeshCache {
         // placeholders with index_count 0, so even a fully-empty tile still
         // inserts a "loaded but empty" marker entry (the host then won't keep
         // re-fetching it) and the draw loop skips it.
-        let (vertex_buffer, index_buffer, index_count, mesh_bytes) =
-            make_mesh_buffers(&self.device, mesh, "turbomap-vector");
+        let (vertices, indices, index_count, mesh_bytes) =
+            make_mesh_buffers(&self.account, mesh, "turbomap-vector");
 
         let label_bytes: usize = labels.iter().map(|l| l.text.len() + 32).sum();
         let icon_bytes: usize = icons.iter().map(|i| i.sprite.len() + 24).sum();
@@ -158,8 +158,8 @@ impl VectorMeshCache {
         self.entries.insert(
             id,
             VectorEntry {
-                vertex_buffer,
-                index_buffer,
+                vertices,
+                indices,
                 index_count,
                 labels,
                 icons,
@@ -196,41 +196,25 @@ impl VectorMeshCache {
     }
 }
 
-/// Build a vertex+index buffer pair for one mesh. wgpu rejects zero-sized
-/// buffers, so an empty mesh gets 4-byte placeholders and an index count of 0
-/// (the draw loop skips a slot whose count is 0). Returns
-/// `(vertex_buffer, index_buffer, index_count, bytes)`.
+/// One mesh as Run memory, made through `account`: its vertices and its index list as storage buffers, its index
+/// count, and its bytes. wgpu rejects zero-sized buffers, so an empty mesh gets 4-byte placeholders and an index count
+/// of 0 (its tile draws nothing).
 fn make_mesh_buffers(
-    device: &wgpu::Device,
+    account: &vermeer_gpu::Account,
     mesh: &Mesh,
     label: &str,
-) -> (wgpu::Buffer, wgpu::Buffer, u32, usize) {
+) -> (vermeer_passes::run::Memory, vermeer_passes::run::Memory, u32, usize) {
+    let storage = |contents: &[u8]| {
+        vermeer_passes::run::Memory::buffer(account.buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage: wgpu::BufferUsages::STORAGE,
+        }))
+    };
     if mesh.is_empty() {
-        let vb = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-empty-vb"),
-            size: 4,
-            usage: wgpu::BufferUsages::VERTEX,
-            mapped_at_creation: false,
-        });
-        let ib = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-empty-ib"),
-            size: 4,
-            usage: wgpu::BufferUsages::INDEX,
-            mapped_at_creation: false,
-        });
-        return (vb, ib, 0, 8);
+        return (storage(&[0; 4]), storage(&[0; 4]), 0, 8);
     }
-    let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(&mesh.vertices),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(&mesh.indices),
-        usage: wgpu::BufferUsages::INDEX,
-    });
     let bytes = mesh.vertices.len() * std::mem::size_of::<crate::tessellate::VectorVertex>()
         + mesh.indices.len() * 4;
-    (vb, ib, mesh.indices.len() as u32, bytes)
+    (storage(bytemuck::cast_slice(&mesh.vertices)), storage(bytemuck::cast_slice(&mesh.indices)), mesh.indices.len() as u32, bytes)
 }

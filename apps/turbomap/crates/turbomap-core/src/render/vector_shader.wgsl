@@ -46,24 +46,33 @@ struct TileUniform {
     dem_uv_size: f32,
 };
 
+// Drawn by Run (`run_passes`): one bind group; a call a tile, each reading its own vertices, index list and DEM; the
+// tiles' blocks read from storage by the call's slot, which travels in the high bits of its first vertex (call i
+// starts at vertex i << SLOT_SHIFT, so a tile draws at most 2^SLOT_SHIFT indices and a pass at most 2^(32 - SLOT_SHIFT)
+// tiles, both checked where the calls are made).
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
-@group(1) @binding(0) var<uniform> tile: TileUniform;
+@group(0) @binding(1) var<storage, read> tiles: array<TileUniform>;
+// A tile's vertices, nine words each as the CPU's `VectorVertex` lays them (base x, y; normal x, y; width; colour and
+// edge position, four 8-bit unorms each; dist; z), and its index list.
+@group(0) @binding(4) var<storage, read> vertices: array<u32>;
+@group(0) @binding(5) var<storage, read> indices: array<u32>;
+const SLOT_SHIFT: u32 = 22u;
 // DEM for THIS tile (or a 1×1 zero-elevation placeholder when no terrain /
 // the exact tile isn't resident) so lines + fills drape onto the 3D
 // terrain instead of floating at z=0.
-@group(2) @binding(0) var dem_tex: texture_2d<f32>;
-@group(2) @binding(1) var dem_samp: sampler;
+@group(0) @binding(2) var dem_tex: texture_2d<f32>;
+@group(0) @binding(3) var dem_samp: sampler;
 
 struct VertexInput {
-    @location(0) base: vec2<f32>,    // tile-local centerline ([0,1] across the tile)
-    @location(1) normal: vec2<f32>,  // unit normal (0 for fills)
-    @location(2) width_px: f32,      // screen px (0 for fills)
-    @location(3) color: vec4<f32>,   // 8-bit sRGB, fed as Unorm
+    base: vec2<f32>,    // tile-local centerline ([0,1] across the tile)
+    normal: vec2<f32>,  // unit normal (0 for fills)
+    width_px: f32,      // screen px (0 for fills)
+    color: vec4<f32>,   // 8-bit sRGB, fed as Unorm
     // Cross-line position used for AA. .x: 0.0 at one stroke edge, 1.0 at
     // the other, ~0.5 for fills (no AA). Other components unused.
-    @location(4) edge_pos: vec4<f32>,
-    @location(5) dist: f32,          // world-space arc length along the path
-    @location(6) z: f32,             // world height above ground (0 = flat)
+    edge_pos: vec4<f32>,
+    dist: f32,          // world-space arc length along the path
+    z: f32,             // world height above ground (0 = flat)
 };
 
 struct VertexOutput {
@@ -73,10 +82,24 @@ struct VertexOutput {
     // Arc length in *screen pixels* (world dist × pixels-per-world), so the
     // dash pattern stays a constant pixel size at every zoom.
     @location(2) dist_px: f32,
+    // The tile's slot, for the fragment stage's read of its block.
+    @location(3) @interpolate(flat) slot: u32,
 };
 
 @vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let slot = index >> SLOT_SHIFT;
+    let tile = tiles[slot];
+    let w = 9u * indices[index & ((1u << SLOT_SHIFT) - 1u)];
+    let in = VertexInput(
+        vec2<f32>(bitcast<f32>(vertices[w]), bitcast<f32>(vertices[w + 1u])),
+        vec2<f32>(bitcast<f32>(vertices[w + 2u]), bitcast<f32>(vertices[w + 3u])),
+        bitcast<f32>(vertices[w + 4u]),
+        unpack4x8unorm(vertices[w + 5u]),
+        unpack4x8unorm(vertices[w + 6u]),
+        bitcast<f32>(vertices[w + 7u]),
+        bitcast<f32>(vertices[w + 8u]),
+    );
     var out: VertexOutput;
     // Place the tile-local mesh in world space, then extrude the
     // centerline by the normal to a half-width that is a constant number
@@ -104,11 +127,13 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.edge_pos = in.edge_pos.x;
     // Tile-unit arc length → screen px (span × pixels-per-world).
     out.dist_px = in.dist * tile.span * camera.params.x;
+    out.slot = slot;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let tile = tiles[in.slot];
     // Distance from the stroke centerline, in [0, 1]. Fills have
     // edge_pos≈0.5 → dist≈0, no AA applied.
     let dist = abs(in.edge_pos - 0.5) * 2.0;
@@ -135,5 +160,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             * (1.0 - smoothstep(tile.dash_len - aa, tile.dash_len + aa, phase));
     }
 
-    return vec4<f32>(base.rgb, base.a * edge_alpha * dash_alpha * tile.tile_alpha);
+    // Premultiplied, laid over what is beneath (Run's `over`): what straight-alpha blending drew.
+    let a = base.a * edge_alpha * dash_alpha * tile.tile_alpha;
+    return vec4<f32>(base.rgb * a, a);
 }

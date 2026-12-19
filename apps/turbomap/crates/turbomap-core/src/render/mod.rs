@@ -84,20 +84,6 @@ pub(crate) fn multisample_state() -> wgpu::MultisampleState {
     }
 }
 
-/// Depth-stencil for ground-plane pipelines that displace by the
-/// terrain DEM (raster). Writes z; later draws at the same pixel are
-/// rejected when their depth is greater (i.e. behind a mountain face
-/// that's already painted).
-pub(crate) fn ground_depth_state() -> wgpu::DepthStencilState {
-    wgpu::DepthStencilState {
-        format: DEPTH_FORMAT,
-        depth_write_enabled: Some(true),
-        depth_compare: Some(wgpu::CompareFunction::LessEqual),
-        stencil: wgpu::StencilState::default(),
-        bias: wgpu::DepthBiasState::default(),
-    }
-}
-
 /// Depth-stencil for screen-space overlays (text, markers, draped vector
 /// geometry). They don't have
 /// meaningful depth; treat them as always-in-front of the world without

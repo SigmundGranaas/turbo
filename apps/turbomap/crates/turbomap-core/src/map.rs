@@ -49,6 +49,7 @@ use crate::{
         marker::MarkerPipeline,
         raster::{PreparedRaster, RasterPipeline},
         route::{build_tube, RoutePipeline, RouteVertex},
+        run_passes::GroundDraw,
         shadow::{ShadowMap, HEIGHT_DIM},
         targets::FrameTargets,
         terrain::{Terrain, TerrainCache, TerrainOptions, TerrainShared},
@@ -397,6 +398,8 @@ struct CustomLayerHolder {
     id: String,
     kind: String,
     layer: Box<dyn CustomLayer>,
+    /// Where its programs start among Run's.
+    first_program: usize,
     visible: bool,
 }
 
@@ -1118,6 +1121,8 @@ pub struct Map {
     /// The tiles' textures (raster and DEM caches) are made through this account and charged to it: a cache's memory,
     /// which the device's owner may ask back.
     tiles: vermeer_gpu::Account,
+    /// The layers' per-frame storage (instances, tile blocks, the route mesh), read by Run's ground.
+    buffers: vermeer_gpu::Account,
     device: Arc<wgpu::Device>,
     queue: crate::upload::UploadQueue,
     surface_format: wgpu::TextureFormat,
@@ -1320,6 +1325,8 @@ struct RunStart {
     clear: wgpu::Color,
     sky: Option<crate::render::sky::SkyGlobals>,
     floor: Option<crate::render::floor::FloorGlobals>,
+    /// The ground's draws, in painter's order.
+    ground: Vec<GroundDraw>,
 }
 
 impl Map {
@@ -1335,16 +1342,16 @@ impl Map {
     ) -> Result<Self, MapError> {
         let device = Arc::new(timeline.device().clone());
         let tiles = timeline.memory().account("turbomap.tiles", vermeer_gpu::Hold::Spare);
+        let buffers = timeline.memory().account("turbomap.buffers", vermeer_gpu::Hold::Shown);
         let renderer = Renderer::new(&device, &queue, &timeline, surface_format, initial_size)?;
         // Every pipeline draws inside the one frame pass, whose MSAA colour
         // target matches the surface format and resolves straight to it.
         // The shadow field's heights and the ambient-occlusion field: what drawing the relief takes.
         let fields = timeline.memory().account("turbomap.fields", vermeer_gpu::Hold::Shown);
-        let shadow_map = ShadowMap::new(&device, &fields, &queue);
+        let shadow_map = ShadowMap::new(&fields, &queue);
         let ao = AoField::new();
-        // Built before the layer stack so displacement-capable pipelines can
-        // borrow its DEM bind-group layout (group 2) for draping.
-        let shared = TerrainShared::new(&device, &queue);
+        // The flat DEM a tile with none resident draws with.
+        let shared = TerrainShared::new(&fields, &queue);
         let terrain = TerrainSubsystem {
             data: None,
             shadow: TerrainShadowState::default(),
@@ -1358,8 +1365,8 @@ impl Map {
         };
         let overlays = OverlaysSubsystem {
             markers: MarkerManager::default(),
-            marker_pipeline: MarkerPipeline::new(device.clone(), queue.clone(), surface_format),
-            route_pipeline: RoutePipeline::new(device.clone(), queue.clone(), surface_format),
+            marker_pipeline: MarkerPipeline::new(device.clone(), buffers.clone(), queue.clone(), surface_format),
+            route_pipeline: RoutePipeline::new(buffers.clone(), queue.clone()),
             route_tubes: RouteTubeState::default(),
         };
         let atmosphere = AtmosphereSubsystem {
@@ -1372,6 +1379,7 @@ impl Map {
         };
         Ok(Self {
             tiles,
+            buffers,
             device,
             queue,
             surface_format,
@@ -1703,9 +1711,7 @@ impl Map {
         let halo = source.dem_halo_px();
         let cache = TerrainCache::new(
             self.tiles.clone(),
-            self.device.clone(),
             self.queue.clone(),
-            &self.terrain.shared,
             self.options.cache_budget_bytes,
             halo,
         );
@@ -1936,19 +1942,10 @@ impl Map {
         self.register_world_layer(&id);
         let min_zoom = source.min_zoom();
         let max_zoom = source.max_zoom();
-        let pipeline = RasterPipeline::new(
-            self.device.clone(),
-            self.queue.clone(),
-            self.surface_format,
-            &self.terrain.shared.bind_group_layout,
-            &self.terrain.shadow_map.layout,
-        );
+        let pipeline = RasterPipeline::new(self.buffers.clone(), self.queue.clone());
         let cache = TextureCache::new(
             self.tiles.clone(),
-            self.device.clone(),
             self.queue.clone(),
-            pipeline.texture_bind_group_layout.clone(),
-            pipeline.sampler.clone(),
             self.options.cache_budget_bytes,
             // Basemaps carry colour data — sRGB so the GPU returns
             // perceptually-correct linear values to the shader.
@@ -1992,13 +1989,7 @@ impl Map {
             .as_ref()
             .map(|t| t.cache.halo_px())
             .unwrap_or(0);
-        let pipeline = HillshadePipeline::new(
-            self.device.clone(),
-            self.queue.clone(),
-            self.surface_format,
-            &self.terrain.shared.bind_group_layout,
-            halo,
-        );
+        let pipeline = HillshadePipeline::new(self.buffers.clone(), self.queue.clone(), halo);
         self.basemap
             .layers
             .push(LayerEntry::Hillshade(Box::new(HillshadeLayer {
@@ -2015,8 +2006,6 @@ impl Map {
     /// before [`Map::add_custom_layer`].
     pub fn custom_layer_init(&self) -> CustomLayerInit {
         CustomLayerInit {
-            device: self.device.clone(),
-            queue: self.queue.clone(),
             color_format: self.surface_format,
             depth_format: crate::render::DEPTH_FORMAT,
             sample_count: crate::render::MSAA_SAMPLES,
@@ -2024,7 +2013,7 @@ impl Map {
     }
 
     /// Append a custom render layer (plan D4): a host-supplied
-    /// [`CustomLayer`] joins the frame's MSAA pass in its declared phase as
+    /// [`CustomLayer`] hands Run its programs and joins the frame's ground in its declared phase as
     /// the graph node `custom:<id>`, in stack order among the other layers.
     /// `kind` is the registry name it was bound by (surfaced in inspect).
     pub fn add_custom_layer(
@@ -2032,15 +2021,19 @@ impl Map {
         id: impl Into<String>,
         kind: impl Into<String>,
         layer: Box<dyn CustomLayer>,
-    ) {
+    ) -> Result<(), MapError> {
+        // Its programs join Run's now, made for the frame it draws into: refused, the layer is not added.
+        let first_program = self.renderer.run.add_custom(layer.programs(&self.custom_layer_init()))?;
         self.basemap
             .layers
             .push(LayerEntry::Custom(Box::new(CustomLayerHolder {
                 id: id.into(),
                 kind: kind.into(),
                 layer,
+                first_program,
                 visible: true,
             })));
+        Ok(())
     }
 
     /// Append a circle-marker layer (plan P6.5): a stack slot that draws the
@@ -2101,13 +2094,8 @@ impl Map {
         self.register_world_layer(&id);
         let min_zoom = source.min_zoom();
         let max_zoom = source.max_zoom();
-        let pipeline = VectorPipeline::new(
-            self.device.clone(),
-            self.queue.clone(),
-            self.surface_format,
-            &self.terrain.shared.bind_group_layout,
-        );
-        let cache = VectorMeshCache::new(self.device.clone(), self.options.cache_budget_bytes);
+        let pipeline = VectorPipeline::new(self.buffers.clone(), self.queue.clone());
+        let cache = VectorMeshCache::new(self.tiles.clone(), self.options.cache_budget_bytes);
         let scene = Scene::with_margin(
             self.cam.camera,
             self.viewport_px,
@@ -3571,26 +3559,19 @@ impl Map {
     // its own named graph node (`layer:<id>`) directly in `render`, so the
     // pass report times layers individually and any one can be masked off.
 
-    /// Draw one tube layer's slice of the combined route mesh at its stack
-    /// slot (plan P6.5).
-    fn draw_route_tube_slice(
-        &self,
-        id: &str,
-        pass: &mut wgpu::RenderPass<'_>,
-        frame: &RenderFrame,
-    ) {
-        let Some(&(start, end)) = self.overlays.route_tubes.ranges.get(id) else {
-            return;
-        };
-        self.draw_route_tubes_range(start..end, pass, frame);
+    /// The Run draw of one tube layer's slice of the combined route mesh at its stack slot (plan P6.5), when it has
+    /// geometry.
+    fn route_tube_slice(&self, id: &str, frame: &RenderFrame) -> Option<crate::render::run_passes::GroundDraw> {
+        let &(start, end) = self.overlays.route_tubes.ranges.get(id)?;
+        self.route_tubes_range(start..end, frame)
     }
 
-    /// Draw every tube WITHOUT a stack slot (the imperative `set_route_tube`
+    /// The Run draws of every tube WITHOUT a stack slot (the imperative `set_route_tube`
     /// path) in the legacy after-the-stack node, in deterministic id order.
-    /// No-op when every tube is scene-slotted.
-    fn draw_route_tubes_legacy(&self, pass: &mut wgpu::RenderPass<'_>, frame: &RenderFrame) {
+    /// None when every tube is scene-slotted.
+    fn route_tubes_legacy(&self, frame: &RenderFrame) -> Vec<crate::render::run_passes::GroundDraw> {
         if self.overlays.route_tubes.ranges.is_empty() {
-            return;
+            return Vec::new();
         }
         let slotted: std::collections::HashSet<&str> = self
             .basemap
@@ -3609,20 +3590,19 @@ impl Map {
             .filter(|id| !slotted.contains(id.as_str()))
             .collect();
         ids.sort();
-        for id in ids {
-            let (start, end) = self.overlays.route_tubes.ranges[id];
-            self.draw_route_tubes_range(start..end, pass, frame);
-        }
+        ids.into_iter()
+            .filter_map(|id| {
+                let (start, end) = self.overlays.route_tubes.ranges[id];
+                self.route_tubes_range(start..end, frame)
+            })
+            .collect()
     }
 
     /// Draw an index range of the combined route-tube mesh into `pass`
     /// (depth-tested 3D geometry — terrain occludes it).
-    fn draw_route_tubes_range(
-        &self,
-        range: std::ops::Range<u32>,
-        pass: &mut wgpu::RenderPass<'_>,
-        frame: &RenderFrame,
-    ) {
+    /// The Run draw of the tube mesh's index `range` (clamped to what is uploaded), `None` when nothing of it is.
+    fn route_tubes_range(&self, range: std::ops::Range<u32>, frame: &RenderFrame) -> Option<crate::render::run_passes::GroundDraw> {
+        let range = self.overlays.route_pipeline.range(range)?;
         let cam_origin = self.cam.camera.center.to_world();
         let vp = self
             .cam
@@ -3651,18 +3631,12 @@ impl Map {
         } else {
             7.0
         };
-        self.overlays.route_pipeline.draw(
-            vp,
-            origin_delta,
-            ppw,
-            radius_px,
-            1.3,
-            sun_dir,
-            cfg.ambient.max(0.4),
-            light,
+        Some(crate::render::run_passes::GroundDraw::Tubes {
+            block: RoutePipeline::block(vp, origin_delta, ppw, radius_px, 1.3, sun_dir, cfg.ambient.max(0.4), light),
+            vertices: self.overlays.route_pipeline.vertices.clone(),
+            indices: self.overlays.route_pipeline.indices.clone(),
             range,
-            pass,
-        );
+        })
     }
 
     // `draw_overlays` is gone (slice D1): icons, text and markers are their
@@ -3810,7 +3784,14 @@ impl Map {
         let Renderer { run, targets, .. } = &mut self.renderer;
         let shadow = &self.terrain.shadow_map;
         let ao = start.ao.as_ref().map(|params| (&shadow.ao, &shadow.height, params));
-        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref(), ao)?;
+        let fields = crate::render::run_passes::Fields { placeholder_dem: &self.terrain.shared.placeholder, heights: &shadow.height, ao: &shadow.ao };
+        let layers = &self.basemap.layers;
+        let mut custom = |layer: usize, draw: &mut crate::render::run_passes::CustomDraw<'_>| match &layers[layer] {
+            LayerEntry::Custom(c) => c.layer.draw(draw),
+            _ => unreachable!("a custom ground draw names a custom layer"),
+        };
+        let custom_depth = |layer: usize| matches!(&layers[layer], LayerEntry::Custom(c) if c.layer.phase() == CustomPhase::Ground);
+        run.start(targets.color(), targets.depth(), start.clear, start.sky.as_ref(), start.floor.as_ref(), ao, start.ground, &fields, &mut custom, &custom_depth)?;
         Ok(())
     }
 
@@ -4177,35 +4158,17 @@ impl Map {
         // The frame's start, on Run: the multisampled colour cleared to the background, the sky drawn on it when the
         // camera is tilted, and the floor below the terrain (which clears the depth and writes it), each unless its
         // pass is masked off. Submitted now; the frame pass draws over it, loading the depth the floor wrote.
-        let start = RunStart {
-            ao: ao_bake,
-            clear,
-            sky: frame.sky_globals.filter(|_| graph.run_now(&Self::PASS_SKY, || ()).is_some()),
-            floor: frame.floor_globals.filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some()),
-        };
-        let depth_load = if start.floor.is_some() { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) };
-        let pass_started = Instant::now();
-        if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
-            ts.scope_begin("frame-pass", encoder);
-        }
+        // The ground, on Run: every layer of the stack in painter's order (raster, vector, hillshade, custom ground
+        // layers, circle layers and tubes at their slots), the imperative tubes after them, then the custom overlay
+        // layers; each still a named node of the pass report, and left out when its pass is masked off.
+        let mut ground: Vec<GroundDraw> = Vec::new();
         {
-            let terrain_cache = self.terrain.data.as_ref().map(|t| &t.cache);
-            let placeholder_dem = &self.terrain.shared.placeholder_bind_group;
-            let shadow_bg = &self.terrain.shadow_map.bind_group;
-            let renderer = &self.renderer;
-            let symbols = &self.symbols;
-            let overlays = &self.overlays;
+            let mut overlay_custom: Vec<GroundDraw> = Vec::new();
             let layers = &self.basemap.layers;
-            let this = &*self;
-            let frame_ref = &frame;
-
-            let mut draws = DrawList::new();
-            let prepared_markers_ref = prepared_markers.as_ref();
             for (i, prepared) in prepared_layers {
-                // Tile layers are `layer:<id>` nodes; custom layers get their
-                // own pass kind (`custom:<id>`) in their declared phase;
-                // circle/tube layers draw at their slot as `markers:<id>` /
-                // `route-tubes:<id>` (plan P6.5 — IR order IS draw order).
+                // Tile layers are `layer:<id>` nodes; custom layers get their own pass kind (`custom:<id>`) in their
+                // declared phase; circle/tube layers draw at their slot as `markers:<id>` / `route-tubes:<id>` (plan
+                // P6.5 — IR order IS draw order).
                 let (desc, id) = match &layers[i] {
                     LayerEntry::Raster(r) => (&Self::PASS_LAYER, r.id.clone()),
                     LayerEntry::Vector(v) => (&Self::PASS_LAYER, v.id.clone()),
@@ -4220,47 +4183,60 @@ impl Map {
                     LayerEntry::Markers(m) => (&Self::PASS_MARKER_SLOT, m.id.clone()),
                     LayerEntry::Tube(t) => (&Self::PASS_TUBE_SLOT, t.id.clone()),
                 };
-                draws.add(desc, Some(id), move |pass| match (&layers[i], &prepared) {
-                    (LayerEntry::Raster(r), PreparedLayer::Raster(p)) => {
-                        r.pipeline.draw(
-                            p,
-                            &r.cache,
-                            terrain_cache,
-                            placeholder_dem,
-                            shadow_bg,
-                            pass,
-                        );
-                    }
-                    (LayerEntry::Vector(v), PreparedLayer::Vector(p)) => {
-                        v.pipeline
-                            .draw(p, &v.cache, terrain_cache, placeholder_dem, pass);
-                    }
-                    (LayerEntry::Hillshade(h), PreparedLayer::Hillshade(p)) => {
-                        if let Some(tc) = terrain_cache {
-                            h.pipeline.draw(p, tc, pass);
-                        }
-                    }
-                    (LayerEntry::Custom(c), PreparedLayer::Custom) => {
-                        c.layer.draw(pass);
-                    }
-                    (LayerEntry::Markers(_), PreparedLayer::Markers(seg)) => {
-                        if let Some(p) = prepared_markers_ref {
-                            overlays.marker_pipeline.draw(p, *seg, pass);
-                        }
-                    }
-                    (LayerEntry::Tube(t), PreparedLayer::Tube) => {
-                        this.draw_route_tube_slice(&t.id, pass, frame_ref);
-                    }
+                if !graph.declare(desc, Some(&id)) {
+                    continue;
+                }
+                let draw = match (&layers[i], prepared) {
+                    (LayerEntry::Raster(_), PreparedLayer::Raster(p)) => Some(GroundDraw::Raster(p)),
+                    (LayerEntry::Vector(_), PreparedLayer::Vector(p)) => Some(GroundDraw::Vector(p)),
+                    (LayerEntry::Hillshade(_), PreparedLayer::Hillshade(p)) => self.terrain.data.is_some().then_some(GroundDraw::Hillshade(p)),
+                    (LayerEntry::Custom(c), PreparedLayer::Custom) => Some(GroundDraw::Custom { layer: i, first_program: c.first_program }),
+                    (LayerEntry::Markers(_), PreparedLayer::Markers(seg)) => prepared_markers.as_ref().map(|p| GroundDraw::Markers {
+                        globals: p.globals.clone(),
+                        instances: p.instances.clone(),
+                        span: p.spans.get(seg).copied().unwrap_or((0, 0)),
+                    }),
+                    (LayerEntry::Tube(t), PreparedLayer::Tube) => self.route_tube_slice(&t.id, &frame),
                     _ => unreachable!("prepared layer kind mismatch"),
-                });
+                };
+                let overlay = matches!(&layers[i], LayerEntry::Custom(c) if c.layer.phase() == CustomPhase::Overlay);
+                match (draw, overlay) {
+                    (Some(d), true) => overlay_custom.push(d),
+                    (Some(d), false) => ground.push(d),
+                    (None, _) => {}
+                }
             }
-            // The legacy tube node: imperative (`set_route_tube`) tubes only —
-            // scene tubes drew at their slots above. Registered every frame
-            // (like always) so the pass report keeps its shape; no-op when
-            // every tube is slotted.
-            draws.add(&Self::PASS_ROUTE_TUBES, None, move |pass| {
-                this.draw_route_tubes_legacy(pass, frame_ref)
-            });
+            // The imperative tubes' node: tubes no layer slots, after the stack. Declared every frame (like always) so
+            // the pass report keeps its shape.
+            if graph.declare(&Self::PASS_ROUTE_TUBES, None) {
+                ground.extend(self.route_tubes_legacy(&frame));
+            }
+            ground.extend(overlay_custom);
+        }
+        let ground_depth = ground.iter().any(|d| match d {
+            GroundDraw::Raster(p) => !p.batches.is_empty(),
+            GroundDraw::Tubes { .. } => true,
+            GroundDraw::Custom { layer, .. } => matches!(&self.basemap.layers[*layer], LayerEntry::Custom(c) if c.layer.phase() == CustomPhase::Ground),
+            _ => false,
+        });
+        let start = RunStart {
+            ao: ao_bake,
+            clear,
+            sky: frame.sky_globals.filter(|_| graph.run_now(&Self::PASS_SKY, || ()).is_some()),
+            floor: frame.floor_globals.filter(|_| graph.run_now(&Self::PASS_FLOOR, || ()).is_some()),
+            ground,
+        };
+        let depth_load = if start.floor.is_some() || ground_depth { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) };
+        let pass_started = Instant::now();
+        if let Some(ts) = self.renderer.gpu_timestamps.as_mut() {
+            ts.scope_begin("frame-pass", encoder);
+        }
+        {
+            let symbols = &self.symbols;
+            let overlays = &self.overlays;
+            let renderer = &self.renderer;
+            let prepared_markers_ref = prepared_markers.as_ref();
+            let mut draws = DrawList::new();
             if !prepared_icons.is_empty() {
                 draws.add(&Self::PASS_ICONS, None, move |pass| {
                     for p in &prepared_icons {

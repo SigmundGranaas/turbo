@@ -22,11 +22,16 @@ struct Uniforms {
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
+// Drawn by Run (`run_passes`): the tubes' mesh read from storage, eight words a vertex as the CPU's `RouteVertex` lays
+// them (pos x, y, z; normal x, y, z; colour, four 8-bit unorms; a word of pad), through its index list: a call over indices [start, end)
+// starts at vertex `start`.
+@group(0) @binding(1) var<storage, read> tube: array<u32>;
+@group(0) @binding(2) var<storage, read> tube_indices: array<u32>;
 
 struct VertexInput {
-    @location(0) pos: vec3<f32>,     // route-local centerline xy + surface world z
-    @location(1) normal: vec3<f32>,  // outward radial unit dir (extrude + lighting)
-    @location(2) color: vec4<f32>,   // 8-bit sRGB, fed as Unorm
+    pos: vec3<f32>,     // route-local centerline xy + surface world z
+    normal: vec3<f32>,  // outward radial unit dir (extrude + lighting)
+    color: vec4<f32>,   // 8-bit sRGB, fed as Unorm
 };
 
 struct VertexOutput {
@@ -36,7 +41,13 @@ struct VertexOutput {
 };
 
 @vertex
-fn vs_main(in: VertexInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
+    let w = 8u * tube_indices[index];
+    let in = VertexInput(
+        vec3<f32>(bitcast<f32>(tube[w]), bitcast<f32>(tube[w + 1u]), bitcast<f32>(tube[w + 2u])),
+        vec3<f32>(bitcast<f32>(tube[w + 3u]), bitcast<f32>(tube[w + 4u]), bitcast<f32>(tube[w + 5u])),
+        unpack4x8unorm(tube[w + 6u]),
+    );
     var out: VertexOutput;
     // Extrude the centerline by the radial normal to a constant *screen* radius,
     // and lift the centerline above the surface by `lift` radii so the tube's
@@ -59,5 +70,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     let diffuse = abs(dot(n, normalize(u.sun_dir)));
     let lit = u.ambient + (1.0 - u.ambient) * diffuse;
-    return vec4<f32>(in.color.rgb * u.light_color * lit, in.color.a);
+    // Premultiplied, laid over what is beneath (Run's `over`): what straight-alpha blending drew.
+    return vec4<f32>(in.color.rgb * u.light_color * lit * in.color.a, in.color.a);
 }

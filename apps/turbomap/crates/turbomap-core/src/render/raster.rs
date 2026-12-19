@@ -1,9 +1,7 @@
 //! Raster-tile render pipeline.
 
-use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 use crate::{scene::Scene, tile::TileId};
 
@@ -134,21 +132,26 @@ struct DrawBatch {
     instances: Vec<Instance>,
 }
 
-/// One draw call recorded by `prepare`, replayed by `draw`. Holds only
-/// tile ids + an instance count — no references into the caches, so the
-/// prepared frame can outlive the mutable prepare borrows.
-struct PreparedBatch {
-    texture_id: TileId,
-    dem_source: Option<TileId>,
-    instance_count: u32,
+/// One call of Run's raster pass: a batch's instances `[first, first + count)` drawn from its basemap texture and
+/// its DEM tile (`None`: the flat placeholder, no DEM resident for it).
+pub(crate) struct PreparedBatch {
+    pub(crate) tile: vermeer_passes::run::Memory,
+    pub(crate) dem: Option<vermeer_passes::run::Memory>,
+    pub(crate) first: u32,
+    pub(crate) count: u32,
 }
 
-/// Output of [`RasterPipeline::prepare`]: everything `draw` needs to
-/// replay the frame's draw list inside the shared render pass. An empty
-/// batch list means "draw nothing" (the frame-level clear covers the
-/// old clear-only path).
+/// Output of [`RasterPipeline::prepare`]: what Run's raster pass draws: the camera and globals blocks, the
+/// instances (written to `instances` for this frame) and the batches over them. No batch means nothing to draw.
 pub(crate) struct PreparedRaster {
-    batches: Vec<PreparedBatch>,
+    /// The tile mesh and its index list (`index_count` indices).
+    pub(crate) mesh: vermeer_passes::run::Memory,
+    pub(crate) mesh_indices: vermeer_passes::run::Memory,
+    pub(crate) index_count: u32,
+    pub(crate) camera: Vec<u8>,
+    pub(crate) globals: Vec<u8>,
+    pub(crate) instances: vermeer_passes::run::Memory,
+    pub(crate) batches: Vec<PreparedBatch>,
 }
 
 /// Per-frame terrain configuration the Map hands the raster pipeline.
@@ -225,28 +228,35 @@ impl Default for TerrainConfig {
 }
 
 pub(crate) struct RasterPipeline {
-    pipeline: wgpu::RenderPipeline,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    /// Index count of the subdivided-grid mesh. With `GRID=16` →
-    /// 16×16 quads → 1 536 indices. Stored so the draw call uses
-    /// the right range.
-    index_count: u32,
+    /// The tile mesh (three floats a vertex: corner x, y, skirt) and its index list, read by Run's raster program.
+    pub(crate) mesh: vermeer_passes::run::Memory,
+    pub(crate) mesh_indices: vermeer_passes::run::Memory,
+    /// Index count of the subdivided-grid mesh. With `GRID=16` → 16×16 quads plus the skirt.
+    pub(crate) index_count: u32,
+    /// The frame's instances: written each frame, read by Run's raster program.
     instance_buffer: wgpu::Buffer,
+    instances: vermeer_passes::run::Memory,
     instance_capacity: u64,
-    camera_buffer: wgpu::Buffer,
-    globals_buffer: wgpu::Buffer,
-    camera_bind_group: wgpu::BindGroup,
-    pub(crate) texture_bind_group_layout: Arc<wgpu::BindGroupLayout>,
-    pub(crate) sampler: Arc<wgpu::Sampler>,
     /// When each currently-drawn tile FIRST appeared on screen (not when its
     /// bytes were ingested). The fade-in ramps from this, so a cache-served
     /// tile and a freshly-fetched one transition identically — killing the
     /// "fresh fades, cached snaps" inconsistency. Pruned each frame to the
     /// drawn set, so it stays bounded by viewport coverage.
     first_seen: std::collections::HashMap<TileId, web_time::Instant>,
-    device: Arc<wgpu::Device>,
+    account: vermeer_gpu::Account,
     queue: crate::upload::UploadQueue,
+}
+
+/// A storage buffer for `capacity` instances, made through `account`: the buffer the frame's instances are written to,
+/// and the same as Run memory.
+fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+    let owned = account.buffer(&wgpu::BufferDescriptor {
+        label: Some("turbomap-raster-instances"),
+        size: capacity * std::mem::size_of::<Instance>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
 }
 
 impl RasterPipeline {
@@ -255,170 +265,8 @@ impl RasterPipeline {
     /// its tiles (a real DEM or the 1×1 placeholder) at group 2 so
     /// the vertex shader can sample heights and displace the
     /// subdivided tile mesh.
-    pub(crate) fn new(
-        device: Arc<wgpu::Device>,
-        queue: crate::upload::UploadQueue,
-        surface_format: wgpu::TextureFormat,
-        terrain_bgl: &wgpu::BindGroupLayout,
-        shadow_bgl: &wgpu::BindGroupLayout,
-    ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-raster-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
-        });
-
-        let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-camera-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    // The fragment stage reads the lighting/haze fields
-                    // (sun, ambient, atmosphere) to shade the displaced
-                    // terrain; the vertex stage reads the displacement
-                    // fields. Visible to both.
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let texture_bgl = Arc::new(device.create_bind_group_layout(
-            &wgpu::BindGroupLayoutDescriptor {
-                label: Some("turbomap-tile-bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            },
-        ));
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-raster-layout"),
-            bind_group_layouts: &[
-                Some(&camera_bgl),
-                Some(&texture_bgl),
-                Some(terrain_bgl),
-                Some(shadow_bgl),
-            ],
-            immediate_size: 0,
-        });
-
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 8,
-                    shader_location: 8,
-                },
-            ],
-        };
-        let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Instance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 8,
-                    shader_location: 2,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 12,
-                    shader_location: 5,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 16,
-                    shader_location: 3,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 24,
-                    shader_location: 4,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 28,
-                    shader_location: 6,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 36,
-                    shader_location: 7,
-                },
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-raster-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_layout), Some(instance_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Raster basemap displaces by terrain DEM in its vertex
-            // shader → 3D geometry → needs depth so back faces of
-            // mountains don't paint over front faces.
-            depth_stencil: Some(super::ground_depth_state()),
-            multisample: super::multisample_state(),
-            multiview_mask: None,
-            cache: None,
-        });
-
+    /// The raster layer's state: its mesh, made once through `account`, and its instances, written each frame.
+    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         // 17×17 vertex grid → 16×16 quads → 512 triangles per tile.
         // Same resolution as the hillshade mesh so the two layers
         // line up exactly across shared world positions. Tile-edge
@@ -489,82 +337,27 @@ impl RasterPipeline {
             let sk_b = skirt_base + ((k + 1) % pn) as u16;
             indices.extend_from_slice(&[top_a, top_b, sk_b, top_a, sk_b, sk_a]);
         }
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-quad-vertex"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-quad-index"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-
+        let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+        let storage = |label: &'static str, contents: &[u8]| {
+            vermeer_passes::run::Memory::buffer(account.buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: wgpu::BufferUsages::STORAGE,
+            }))
+        };
+        let mesh = storage("turbomap-raster-mesh", bytemuck::cast_slice(&vertices));
+        let mesh_indices = storage("turbomap-raster-mesh-indices", bytemuck::cast_slice(&indices));
         let instance_capacity = 256u64;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-instance"),
-            size: instance_capacity * std::mem::size_of::<Instance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-camera"),
-            size: std::mem::size_of::<CameraUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-raster-globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-camera-bg"),
-            layout: &camera_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: camera_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: globals_buffer.as_entire_binding(),
-                },
-            ],
-        });
-
-        let sampler = Arc::new(device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-tile-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            // Trilinear: lerp between adjacent mip levels. The cache
-            // uploads a full mip chain for raster tiles, so the GPU
-            // picks the right LOD automatically. Without this, far-
-            // zoomed tiles alias and shimmer when panning.
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        }));
-
-        let index_count = indices.len() as u32;
+        let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
         Self {
-            pipeline,
-            vertex_buffer,
-            index_buffer,
-            index_count,
+            mesh,
+            mesh_indices,
+            index_count: indices.len() as u32,
             instance_buffer,
+            instances,
             instance_capacity,
-            camera_buffer,
-            globals_buffer,
-            camera_bind_group,
-            texture_bind_group_layout: texture_bgl,
-            sampler,
             first_seen: std::collections::HashMap::new(),
-            device,
+            account,
             queue,
         }
     }
@@ -602,8 +395,7 @@ impl RasterPipeline {
         let uniform = CameraUniform {
             view_proj: camera.view_projection_matrix_rtc(origin, (vw, vh)),
         };
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        let camera_block = bytemuck::bytes_of(&uniform).to_vec();
 
         // Upload Globals — halo_uv comes from the terrain cache when
         // present, otherwise 0 (placeholder is 1×1 so halo is
@@ -621,10 +413,7 @@ impl RasterPipeline {
             }
             _ => (0.0, false),
         };
-        self.queue.write_buffer(
-            &self.globals_buffer,
-            0,
-            bytemuck::bytes_of(&Globals {
+        let globals_block = bytemuck::bytes_of(&Globals {
                 halo_uv,
                 meters_to_world: if dem_present {
                     terrain_options.meters_to_world
@@ -683,8 +472,8 @@ impl RasterPipeline {
                 },
                 cam_origin: [origin.x as f32, origin.y as f32],
                 _pad1: [0.0, 0.0],
-            }),
-        );
+            })
+        .to_vec();
 
         // Build draw batches via best-available LOD resolution. For each ideal
         // (target-zoom) cell, `resolve_cell` returns the FINEST resident coverage
@@ -812,9 +601,7 @@ impl RasterPipeline {
         if total_instances == 0 {
             // Nothing to draw. The Map-level frame clear replaces the old
             // clear-only pass.
-            return PreparedRaster {
-                batches: Vec::new(),
-            };
+            return PreparedRaster { mesh: self.mesh.clone(), mesh_indices: self.mesh_indices.clone(), index_count: self.index_count, camera: camera_block, globals: globals_block, instances: self.instances.clone(), batches: Vec::new() };
         }
 
         if total_instances > self.instance_capacity {
@@ -823,12 +610,7 @@ impl RasterPipeline {
             while new_cap < total_instances {
                 new_cap *= 2;
             }
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("turbomap-instance"),
-                size: new_cap * std::mem::size_of::<Instance>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            (self.instance_buffer, self.instances) = instance_storage(&self.account, new_cap);
             self.instance_capacity = new_cap;
         }
 
@@ -840,87 +622,28 @@ impl RasterPipeline {
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&flat));
 
-        // Touch every tile the draw will reference so the LRU can't
-        // evict it before (or, with budget pressure, shortly after)
-        // the frame draws. `draw` then uses read-only `peek` lookups.
+        // Each batch's textures as Run memory (held by the frame from here, so nothing the draw reads can go before
+        // it), and its instances' place in the upload.
         let mut prepared = Vec::with_capacity(batches.len());
+        let mut first = 0u32;
         for b in &batches {
-            // Touch the colour tile so the LRU keeps it through the draw. If
-            // it's somehow already gone (it was just resolved, so this is a
-            // belt-and-braces guard), drop the batch rather than panic — `draw`
-            // also skips a missing tile, so this just avoids the wasted bind.
-            if cache.get(b.texture_id).is_none() {
-                continue;
-            }
-            // Touch the DEM tile too (best-effort). A miss here means the draw
-            // falls back to the flat placeholder for this batch — no panic.
-            if let (Some(src), Some(t)) = (b.dem_source, terrain.as_deref_mut()) {
-                let _ = t.get_entry(src);
-            }
-            prepared.push(PreparedBatch {
-                texture_id: b.texture_id,
-                dem_source: b.dem_source,
-                instance_count: b.instances.len() as u32,
-            });
-        }
-        PreparedRaster { batches: prepared }
-    }
-
-    /// GPU half of the frame: replay the prepared draw list inside the
-    /// Map's single render pass. Only `pass.set_*`/`draw*` calls plus
-    /// immutable cache lookups — `prepare` already touched every tile
-    /// referenced here, so the `expect`s can't fire within one
-    /// `Map::render`.
-    pub(crate) fn draw(
-        &self,
-        prepared: &PreparedRaster,
-        cache: &TextureCache,
-        terrain: Option<&TerrainCache>,
-        placeholder_dem: &wgpu::BindGroup,
-        shadow_bg: &wgpu::BindGroup,
-        pass: &mut wgpu::RenderPass<'_>,
-    ) {
-        if prepared.batches.is_empty() {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        pass.set_bind_group(0, &self.camera_bind_group, &[]);
-        // Frame-global cast-shadow grid (group 3). Constant for the whole draw
-        // list — bound once. When shadows are off, `shadow_strength` in Globals
-        // is 0 so the shader never samples it (the texture is the fully-lit
-        // placeholder anyway).
-        pass.set_bind_group(3, shadow_bg, &[]);
-
-        let mut start: u32 = 0;
-        for b in &prepared.batches {
-            let end = start + b.instance_count;
-            // Basemap colour texture. `prepare` touched it, but under cache
-            // budget pressure the LRU can still evict between prepare and draw.
-            // Skip this batch's instances rather than panic — a missing tile is
-            // one grey quad for a frame; an `expect` here is a crash.
-            let Some(entry) = cache.peek(b.texture_id) else {
-                start = end;
-                continue;
+            let tile = cache
+                .get(b.texture_id)
+                .unwrap_or_else(|| panic!("raster tile {:?} was resolved this frame and nothing evicts while a frame is prepared", b.texture_id))
+                .memory
+                .clone();
+            // The DEM tile, when one is resident for it: a batch without one draws flat (the placeholder).
+            let dem = match (b.dem_source, terrain.as_deref_mut()) {
+                (Some(src), Some(t)) => t.get_entry(src).map(|e| e.memory.clone()),
+                _ => None,
             };
-            pass.set_bind_group(1, &entry.bind_group, &[]);
-            // DEM height texture. The batch already resolved which DEM source
-            // tile to use; rebind it, or fall back to the flat placeholder if
-            // terrain is absent or the DEM tile was evicted (renders flat for
-            // this frame instead of crashing).
-            match b
-                .dem_source
-                .and_then(|src| terrain.and_then(|t| t.peek_entry(src)))
-            {
-                Some(entry) => pass.set_bind_group(2, &entry.bind_group, &[]),
-                None => pass.set_bind_group(2, placeholder_dem, &[]),
-            }
-            pass.draw_indexed(0..self.index_count, 0, start..end);
-            start = end;
+            let count = b.instances.len() as u32;
+            prepared.push(PreparedBatch { tile, dem, first, count });
+            first += count;
         }
+        PreparedRaster { mesh: self.mesh.clone(), mesh_indices: self.mesh_indices.clone(), index_count: self.index_count, camera: camera_block, globals: globals_block, instances: self.instances.clone(), batches: prepared }
     }
+
 }
 
 /// Append `inst` to the trailing batch if it matches the

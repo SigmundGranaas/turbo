@@ -1,16 +1,12 @@
 //! GPU texture cache for decoded raster tiles. Bounded LRU.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
 use web_time::Instant;
 
 use crate::tile::TileId;
 
 pub(crate) struct CacheEntry {
-    // `bind_group` keeps the underlying texture+view alive through wgpu's
-    // internal Arcs, so we don't need to hold them separately here.
-    pub bind_group: wgpu::BindGroup,
-    /// The tile's texture as Run memory (every mip level): what a draw on Run reads it as.
+    /// The tile's texture as Run memory (every mip level): what Run's draws read it as.
     pub memory: vermeer_passes::run::Memory,
     pub bytes: usize,
     pub created_at: Instant,
@@ -27,10 +23,7 @@ pub(crate) struct TextureCache {
     budget_bytes: usize,
     /// What the tiles' textures are made through and charged to: a cache's memory, given back on demand.
     account: vermeer_gpu::Account,
-    device: Arc<wgpu::Device>,
     queue: crate::upload::UploadQueue,
-    bind_group_layout: Arc<wgpu::BindGroupLayout>,
-    sampler: Arc<wgpu::Sampler>,
     /// Texture format used for every entry. Raster basemaps want sRGB
     /// (so colours decode for display); overlays that carry *data*, not
     /// colour, use a linear format — `Rgba8Unorm` for image data,
@@ -54,10 +47,7 @@ pub(crate) struct TextureCache {
 impl TextureCache {
     pub(crate) fn new(
         account: vermeer_gpu::Account,
-        device: Arc<wgpu::Device>,
         queue: crate::upload::UploadQueue,
-        bind_group_layout: Arc<wgpu::BindGroupLayout>,
-        sampler: Arc<wgpu::Sampler>,
         budget_bytes: usize,
         format: wgpu::TextureFormat,
         gen_mips: bool,
@@ -68,10 +58,7 @@ impl TextureCache {
             bytes_used: 0,
             budget_bytes,
             account,
-            device,
             queue,
-            bind_group_layout,
-            sampler,
             format,
             gen_mips,
             stat_hits: 0,
@@ -223,26 +210,9 @@ impl TextureCache {
             ));
             bytes += data.len();
         }
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-tile-bg"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        drop(view);
         self.entries.insert(
             id,
             CacheEntry {
-                bind_group,
                 memory: vermeer_passes::run::Memory::texture(texture),
                 bytes,
                 created_at: Instant::now(),
@@ -400,35 +370,10 @@ mod tests {
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .expect("device");
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let uploads = crate::upload::UploadQueue::new(1.0);
         let mut cache = TextureCache::new(
             vermeer_gpu::memory(&device).account("tiles", vermeer_gpu::Hold::Spare),
-            Arc::new(device),
             uploads.clone(),
-            Arc::new(layout),
-            Arc::new(sampler),
             64 << 20,
             wgpu::TextureFormat::Rgba8Unorm,
             false,

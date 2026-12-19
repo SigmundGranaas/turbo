@@ -126,47 +126,13 @@ impl Default for TerrainOptions {
 /// any terrain source is registered — they just bind the placeholder
 /// every draw and render flat geometry.
 pub(crate) struct TerrainShared {
-    pub(crate) bind_group_layout: Arc<wgpu::BindGroupLayout>,
-    pub(crate) sampler: Arc<wgpu::Sampler>,
-    pub(crate) placeholder_bind_group: wgpu::BindGroup,
+    /// The flat DEM a tile with no DEM resident draws with: one texel, 0 m, covered. As Run memory.
+    pub(crate) placeholder: vermeer_passes::run::Memory,
 }
 
 impl TerrainShared {
-    pub(crate) fn new(device: &wgpu::Device, queue: &crate::upload::UploadQueue) -> Self {
-        let layout = Arc::new(
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("turbomap-terrain-bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            }),
-        );
-        let sampler = Arc::new(device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("turbomap-terrain-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        }));
-        let placeholder_tex = device.create_texture(&wgpu::TextureDescriptor {
+    pub(crate) fn new(account: &vermeer_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
+        let placeholder_tex = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-terrain-placeholder"),
             size: wgpu::Extent3d {
                 width: 1,
@@ -180,8 +146,6 @@ impl TerrainShared {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        // 0 m elevation, full coverage — heights are stored decoded, so the
-        // flat placeholder is literally (0 m, covered).
         let zero_covered: [half::f16; 2] = [half::f16::ZERO, half::f16::ONE];
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -202,37 +166,12 @@ impl TerrainShared {
                 depth_or_array_layers: 1,
             },
         );
-        let placeholder_view = placeholder_tex.create_view(&Default::default());
-        let placeholder_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-terrain-placeholder-bg"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&placeholder_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-        Self {
-            bind_group_layout: layout,
-            sampler,
-            placeholder_bind_group,
-        }
+        Self { placeholder: vermeer_passes::run::Memory::texture(placeholder_tex) }
     }
 }
 
 pub(crate) struct TerrainCache {
     cache: TextureCache,
-    // Held for symmetry with the Map-level shared resources; pipelines
-    // bind the `TerrainShared` copies, so these are currently unread.
-    #[allow(dead_code)]
-    pub(crate) bind_group_layout: Arc<wgpu::BindGroupLayout>,
-    #[allow(dead_code)]
-    pub(crate) sampler: Arc<wgpu::Sampler>,
     halo_px: u32,
     /// CPU-side elevations, kept in lock-step with the GPU cache (evicted
     /// tiles are dropped here too). Lets the host anchor markers + drape
@@ -249,23 +188,16 @@ pub(crate) struct TerrainCache {
 }
 
 impl TerrainCache {
-    /// Build the per-source cache, sharing the Map-level layout +
-    /// sampler held by `TerrainShared`. Created in `set_terrain_source`
-    /// — the shared resources outlive any individual cache.
+    /// Build the per-source cache, its DEM textures made through `account`. Created in `set_terrain_source`.
     pub(crate) fn new(
         account: vermeer_gpu::Account,
-        device: Arc<wgpu::Device>,
         queue: crate::upload::UploadQueue,
-        shared: &TerrainShared,
         budget_bytes: usize,
         halo_px: u32,
     ) -> Self {
         let cache = TextureCache::new(
             account,
-            device,
             queue,
-            shared.bind_group_layout.clone(),
-            shared.sampler.clone(),
             budget_bytes,
             // Decoded (metres, coverage) as filterable half floats — the
             // shaders sample `.r` directly. (f16 is exact to 1 m up to
@@ -279,8 +211,6 @@ impl TerrainCache {
         );
         Self {
             cache,
-            bind_group_layout: shared.bind_group_layout.clone(),
-            sampler: shared.sampler.clone(),
             halo_px,
             heights: HashMap::new(),
             sticky_elev: std::sync::Mutex::new(HashMap::new()),
@@ -333,47 +263,15 @@ impl TerrainCache {
         self.cache.get(id)
     }
 
-    /// Read-only lookup — no LRU bump. Draw-time counterpart of
-    /// [`TerrainCache::get_entry`]; the prepare phase already touched
-    /// every tile a draw will reference.
-    pub(crate) fn peek_entry(&self, id: TileId) -> Option<&crate::render::cache::CacheEntry> {
-        self.cache.peek(id)
-    }
-
-    /// Bind group for the EXACT DEM tile `id` if it's resident (no
-    /// ancestor fallback), read-only. The vector pipeline binds this to
-    /// drape lines/fills, falling back to the zero-elevation placeholder
-    /// when the precise tile isn't loaded — keeping the binding simple
-    /// (no sub-UV remap) at the cost of leaving a not-yet-loaded tile's
-    /// features briefly flat.
-    pub(crate) fn exact_bind_group(&self, id: TileId) -> Option<&wgpu::BindGroup> {
-        self.cache.peek(id).map(|e| &e.bind_group)
-    }
-
     pub(crate) fn stats(&self) -> crate::render::cache::CacheStats {
         self.cache.stats()
     }
 
-    /// Bind group for the DEM tile that should be used when drawing
-    /// `tile`. Returns the exact tile if cached, otherwise walks up
-    /// the pyramid for the nearest cached ancestor. The caller's
-    /// vertex shader uses `source_tile` to remap its tile-local UVs
-    /// into a sub-region of the ancestor's texture (when source_tile
-    /// != requested).
-    pub(crate) fn bind_for(&mut self, tile: TileId) -> Option<TerrainBinding<'_>> {
-        // Two-step lookup to satisfy the borrow checker: first decide
-        // which tile to use, then borrow that one immutably.
-        let source = if self.cache.get(tile).is_some() {
-            tile
-        } else {
-            self.cache.nearest_ancestor(tile)?
-        };
-        let entry = self.cache.get(source)?;
-        Some(TerrainBinding {
-            bind_group: &entry.bind_group,
-            source_tile: source,
-            halo_px: self.halo_px,
-        })
+    /// The DEM tile to draw `tile` with: the exact tile if cached, otherwise the nearest cached ancestor (whose
+    /// texture the caller's vertex shader samples a sub-region of). Touches it in the LRU.
+    fn source_for(&mut self, tile: TileId) -> Option<TileId> {
+        let source = if self.cache.get(tile).is_some() { tile } else { self.cache.nearest_ancestor(tile)? };
+        self.cache.get(source).map(|_| source)
     }
 
     /// Resolve the DEM tile + sub-UV a ground layer should drape `drawn_tile`'s
@@ -393,10 +291,9 @@ impl TerrainCache {
         halo_uv: f32,
     ) -> (Option<TileId>, [f32; 2], f32) {
         let interior = 1.0 - 2.0 * halo_uv;
-        let Some(binding) = self.bind_for(drawn_tile) else {
+        let Some(source) = self.source_for(drawn_tile) else {
             return (None, [0.0, 0.0], 1.0);
         };
-        let source = binding.source_tile;
         let Some(sub) = drawn_tile.sub_uv_in(source) else {
             return (None, [0.0, 0.0], 1.0);
         };
@@ -515,17 +412,6 @@ impl TerrainCache {
             (None, None) => None,
         }
     }
-}
-
-/// What a pipeline binds when drawing one tile. `source_tile` may
-/// differ from the requested tile when an ancestor is being used as
-/// fallback — the shader uses that to map vertex UVs to the right
-/// sub-region of the ancestor's texture.
-#[allow(dead_code)]
-pub(crate) struct TerrainBinding<'a> {
-    pub bind_group: &'a wgpu::BindGroup,
-    pub source_tile: TileId,
-    pub halo_px: u32,
 }
 
 /// Downsample a full-resolution decoded height grid (metres, halo included)

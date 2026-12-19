@@ -25,18 +25,18 @@ const CLEAR: usize = 1;
 const FLOOR: usize = 2;
 /// The ambient-occlusion bake into its half-float field, from the shadow heights read by texel (`ao_shader.wgsl`).
 const AO: usize = 3;
-/// Hillshade: a call a tile, each reading its own DEM (`hillshade_run.wgsl`), premultiplied over what is beneath.
+/// Hillshade: a call a tile, each reading its own DEM (`hillshade_shader.wgsl`), premultiplied over what is beneath.
 const HILLSHADE: usize = 4;
-/// Raster: a call a (basemap texture, DEM tile) batch (`shader_run.wgsl`), displaced, lit and shadowed, premultiplied
+/// Raster: a call a (basemap texture, DEM tile) batch (`shader.wgsl`), displaced, lit and shadowed, premultiplied
 /// over what is beneath, on the ground's depth rule.
 const RASTER: usize = 5;
-/// Vector: a call a tile (`vector_run.wgsl`), each reading its own vertices, index list and DEM, the tile's block by
+/// Vector: a call a tile (`vector_shader.wgsl`), each reading its own vertices, index list and DEM, the tile's block by
 /// the slot its first vertex carries; premultiplied over what is beneath.
 const VECTOR: usize = 6;
 /// Markers at their slot in the ground (a scene's circle layer): a call a range, six vertices a marker
 /// (`marker_run.wgsl`), premultiplied over what is beneath.
 const MARKERS: usize = 7;
-/// Route tubes: an index range of the tubes' mesh (`route_run.wgsl`), back faces culled, on the ground's depth rule,
+/// Route tubes: an index range of the tubes' mesh (`route_shader.wgsl`), back faces culled, on the ground's depth rule,
 /// premultiplied over what is beneath.
 const TUBES: usize = 8;
 
@@ -83,12 +83,12 @@ impl RunPasses {
             program("floor", include_str!("floor_shader.wgsl"), "vs_main", "fs_main", ground)?,
             DrawProgram::new(include_str!("ao_shader.wgsl"), r#"{"name":"ao","vertex":"vs_ao","fragment":"fs_ao","targets":["r16float"]}"#)
                 .map_err(|e| MapError::Run(format!("the ao program: {e}")))?,
-            program_over("hillshade", include_str!("hillshade_run.wgsl"), "vs_main", "fs_main")?,
-            program_over_ground("raster", include_str!("shader_run.wgsl"), "vs_main", "fs_main")?,
-            program_over("vector", include_str!("vector_run.wgsl"), "vs_main", "fs_main")?,
+            program_over("hillshade", include_str!("hillshade_shader.wgsl"), "vs_main", "fs_main")?,
+            program_over_ground("raster", include_str!("shader.wgsl"), "vs_main", "fs_main")?,
+            program_over("vector", include_str!("vector_shader.wgsl"), "vs_main", "fs_main")?,
             program_over("markers", include_str!("marker_run.wgsl"), "vs_main", "fs_main")?,
             DrawProgram::new(
-                include_str!("route_run.wgsl"),
+                include_str!("route_shader.wgsl"),
                 &format!(r#"{{"name":"tubes","vertex":"vs_main","fragment":"fs_main","targets":["{target}"],"samples":{samples},"blend":"over","cull":"back","front":"ccw","depth":"depth32float","depth_compare":"less_equal","depth_write":true}}"#),
             )
             .map_err(|e| MapError::Run(format!("the tubes program: {e}")))?,
@@ -98,14 +98,25 @@ impl RunPasses {
         Ok(Self { programs, pool, shapes: HashMap::new(), frames: 0 })
     }
 
-    /// **The frame's start, run now**: `colour` (the multisampled target) cleared to `clear`, the sky drawn on it when
-    /// `sky` is given, and the floor when `floor` is, which clears `depth` (the multisampled depth target) and writes
-    /// it. Submitted before the frame pass the host submits after, which draws over it. Answers whether it cleared
-    /// `depth`: when it did not, the frame pass clears it itself.
-    /// `ao`, when given, is the bake of the ambient-occlusion field (its memory) from the shadow heights (theirs), drawn
-    /// first.
+    /// **The frame's start and its ground, run now**: `colour` (the multisampled target) cleared to `clear`, the sky
+    /// drawn on it when `sky` is given, the floor when `floor` is (which clears `depth`, the multisampled depth target,
+    /// and writes it), then `ground` in order, each over what is beneath, the relief on the depth. `ao`, when given, is
+    /// the bake of the ambient-occlusion field (its memory) from the shadow heights (theirs), drawn first. Submitted
+    /// before the frame pass the host submits after, which draws the overlays over it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn start(&mut self, colour: &Memory, depth: &Memory, clear: wgpu::Color, sky: Option<&SkyGlobals>, floor: Option<&FloorGlobals>, ao: Option<(&Memory, &Memory, &AoParams)>) -> Result<bool, RenderError> {
+    pub(crate) fn start(
+        &mut self,
+        colour: &Memory,
+        depth: &Memory,
+        clear: wgpu::Color,
+        sky: Option<&SkyGlobals>,
+        floor: Option<&FloorGlobals>,
+        ao: Option<(&Memory, &Memory, &AoParams)>,
+        ground: Vec<GroundDraw>,
+        fields: &Fields<'_>,
+        custom: &mut dyn FnMut(usize, &mut CustomDraw<'_>) -> Result<(), RenderError>,
+        custom_depth: &dyn Fn(usize) -> bool,
+    ) -> Result<(), RenderError> {
         let mut frame = Frame::new(&self.programs);
         let mut wanted = Vec::with_capacity(3);
         if let Some((field, heights, params)) = ao {
@@ -117,7 +128,7 @@ impl RunPasses {
             wanted.push(baked);
         }
         let target = frame.import(colour.clone());
-        let mut on = frame.after(target).map_err(RenderError::run)?;
+        let on = frame.after(target).map_err(RenderError::run)?;
         let attach = vec![Attach::Clear { to: on, value: [clear.r, clear.g, clear.b, clear.a] }];
         let triangle = || vec![DrawCall { vertices: 3, instances: 1, first_vertex: 0 }];
         match sky {
@@ -125,19 +136,28 @@ impl RunPasses {
             None => frame.draw(CLEAR, attach, None, Vec::new(), triangle()),
         }
         .map_err(RenderError::run)?;
+        let depth_held = frame.import(depth.clone());
+        let mut targets = Targets { colour: on, depth_held, depth: None };
         if let Some(globals) = floor {
-            let held = frame.import(depth.clone());
-            let cleared = frame.after(held).map_err(RenderError::run)?;
-            let over = frame.after(on).map_err(RenderError::run)?;
-            let targets = vec![Attach::Over { from: on, to: over }];
-            let depth = Some(Attach::Clear { to: cleared, value: [1.0, 0.0, 0.0, 0.0] });
-            frame.draw(FLOOR, targets, depth, vec![(0, Bind::Uniform(bytemuck::bytes_of(globals).to_vec()))], triangle()).map_err(RenderError::run)?;
-            on = over;
-            wanted.push(cleared);
+            let colour = targets.colour(&mut frame)?;
+            let depth = Some(targets.depth(&mut frame)?);
+            frame.draw(FLOOR, colour, depth, vec![(0, Bind::Uniform(bytemuck::bytes_of(globals).to_vec()))], triangle()).map_err(RenderError::run)?;
         }
-        wanted.push(on);
-        self.run(frame, &wanted)?;
-        Ok(floor.is_some())
+        draw_ground(&mut frame, &mut targets, ground, fields, custom, custom_depth)?;
+        wanted.push(targets.colour);
+        wanted.extend(targets.depth);
+        self.run(frame, &wanted)
+    }
+
+    /// A custom layer's programs, made into Run's: the index the first of them has, the rest after it in order.
+    pub(crate) fn add_custom(&mut self, programs: Vec<DrawProgram>) -> Result<usize, MapError> {
+        let mut first = None;
+        for program in programs {
+            let index = self.programs.add_draw(program).map_err(|e| MapError::Run(format!("a custom layer's program: {e}")))?;
+            first.get_or_insert(index);
+        }
+        // A layer that hands no program draws none; its base is never read.
+        Ok(first.unwrap_or(0))
     }
 
     /// `frame` run as its made shape, for `wanted`: made the first time a shape comes.
@@ -177,7 +197,7 @@ impl RunPasses {
 }
 
 /// `format` as a draw program's manifest names it: the surface formats a map draws into.
-fn manifest_format(format: wgpu::TextureFormat) -> Result<&'static str, MapError> {
+pub(crate) fn manifest_format(format: wgpu::TextureFormat) -> Result<&'static str, MapError> {
     Ok(match format {
         wgpu::TextureFormat::Rgba8UnormSrgb => "rgba8unorm-srgb",
         wgpu::TextureFormat::Bgra8UnormSrgb => "bgra8unorm-srgb",
@@ -186,4 +206,169 @@ fn manifest_format(format: wgpu::TextureFormat) -> Result<&'static str, MapError
         wgpu::TextureFormat::Rgba16Float => "rgba16float",
         other => return Err(MapError::Run(format!("a map draws into an 8-bit sRGB surface or a 16-bit float one, not {other:?}"))),
     })
+}
+
+/// **One draw of the ground, on Run**, in the style's painter's order: what each kind's `prepare` made of the frame.
+pub(crate) enum GroundDraw {
+    Raster(super::raster::PreparedRaster),
+    Hillshade(super::hillshade::PreparedHillshade),
+    Vector(super::vector::PreparedVector),
+    /// A circle layer's markers at its slot: the instances `span` of the frame's markers.
+    Markers { globals: Vec<u8>, instances: Memory, span: (u32, u32) },
+    /// A slice of the route tubes' mesh: its index `range`.
+    Tubes { block: Vec<u8>, vertices: Memory, indices: Memory, range: std::ops::Range<u32> },
+    /// A custom layer: the map's layer at `layer`, whose programs start at `first_program` of Run's.
+    Custom { layer: usize, first_program: usize },
+}
+
+/// What every relief draw reads beside its own: the flat DEM a tile with none draws with, the shadow heights and the
+/// ambient-occlusion field.
+pub(crate) struct Fields<'a> {
+    pub(crate) placeholder_dem: &'a Memory,
+    pub(crate) heights: &'a Memory,
+    pub(crate) ao: &'a Memory,
+}
+
+/// The ground's targets as the frame draws on: the colour's latest result, and the depth's once a draw has cleared it.
+pub(crate) struct Targets {
+    colour: vermeer_passes::plan::Res,
+    depth_held: vermeer_passes::plan::Res,
+    depth: Option<vermeer_passes::plan::Res>,
+}
+
+impl Targets {
+    /// The colour drawn over (premultiplied `over` keeps what is beneath): its attachment, the colour after it.
+    fn colour(&mut self, frame: &mut Frame) -> Result<Vec<Attach>, RenderError> {
+        let to = frame.after(self.colour).map_err(RenderError::run)?;
+        let attach = vec![Attach::Over { from: self.colour, to }];
+        self.colour = to;
+        Ok(attach)
+    }
+
+    /// The depth tested and written: drawn over when a draw has cleared it this frame, else cleared to 1 first.
+    fn depth(&mut self, frame: &mut Frame) -> Result<Attach, RenderError> {
+        let (from, cleared) = match self.depth {
+            Some(d) => (d, true),
+            None => (self.depth_held, false),
+        };
+        let to = frame.after(from).map_err(RenderError::run)?;
+        self.depth = Some(to);
+        Ok(if cleared { Attach::Over { from, to } } else { Attach::Clear { to, value: [1.0, 0.0, 0.0, 0.0] } })
+    }
+}
+
+/// **A custom layer's draws into the ground**: its programs, numbered from 0 as it handed them, drawn over what is
+/// beneath, a ground layer's on the frame's depth.
+pub struct CustomDraw<'a> {
+    frame: &'a mut Frame,
+    targets: &'a mut Targets,
+    first: usize,
+    depth: bool,
+}
+
+impl CustomDraw<'_> {
+    /// Draw program `program` of the layer's with `binds` (a uniform's bytes, memory it reads) and its calls.
+    pub fn draw(&mut self, program: usize, binds: Vec<(u32, Bind)>, calls: Vec<DrawCall>) -> Result<(), RenderError> {
+        let colour = self.targets.colour(self.frame)?;
+        let depth = if self.depth { Some(self.targets.depth(self.frame)?) } else { None };
+        self.frame.draw(self.first + program, colour, depth, binds, calls).map_err(RenderError::run)
+    }
+}
+
+/// The draws of `ground` on `frame`, in order, over `targets`.
+fn draw_ground(
+    frame: &mut Frame,
+    targets: &mut Targets,
+    ground: Vec<GroundDraw>,
+    fields: &Fields<'_>,
+    custom: &mut dyn FnMut(usize, &mut CustomDraw<'_>) -> Result<(), RenderError>,
+    custom_depth: &dyn Fn(usize) -> bool,
+) -> Result<(), RenderError> {
+    let run = RenderError::run;
+    let mut placeholder = None;
+    let mut shared = None;
+    for draw in ground {
+        match draw {
+            GroundDraw::Raster(p) => {
+                if p.batches.is_empty() {
+                    continue;
+                }
+                let dem0 = *placeholder.get_or_insert_with(|| frame.import(fields.placeholder_dem.clone()));
+                let (heights, ao) = *shared.get_or_insert_with(|| (frame.import(fields.heights.clone()), frame.import(fields.ao.clone())));
+                let (mesh, indices, instances) = (frame.import(p.mesh), frame.import(p.mesh_indices), frame.import(p.instances));
+                let tiles: Vec<_> = p.batches.iter().map(|b| frame.import(b.tile.clone())).collect();
+                let dems: Vec<_> = p.batches.iter().map(|b| b.dem.clone().map_or(dem0, |d| frame.import(d))).collect();
+                let calls = p.batches.iter().map(|b| DrawCall { vertices: p.index_count, instances: b.count, first_vertex: b.first * p.index_count }).collect();
+                let binds = vec![
+                    (0, Bind::Uniform(p.camera)),
+                    (1, Bind::Uniform(p.globals)),
+                    (2, Bind::Read(tiles[0])),
+                    (3, Bind::Read(dems[0])),
+                    (4, Bind::Read(heights)),
+                    (5, Bind::Read(ao)),
+                    (7, Bind::Read(mesh)),
+                    (8, Bind::Read(indices)),
+                    (9, Bind::Read(instances)),
+                ];
+                let colour = targets.colour(frame)?;
+                let depth = Some(targets.depth(frame)?);
+                frame.draw_each(RASTER, colour, depth, binds, calls, vec![(2, tiles), (3, dems)]).map_err(run)?;
+            }
+            GroundDraw::Hillshade(p) => {
+                if p.dems.is_empty() {
+                    continue;
+                }
+                let tiles = frame.import(p.tiles);
+                let dems: Vec<_> = p.dems.into_iter().map(|d| frame.import(d)).collect();
+                const VERTICES: u32 = 1536;
+                let calls = (0..dems.len() as u32).map(|i| DrawCall { vertices: VERTICES, instances: 1, first_vertex: i * VERTICES }).collect();
+                let binds = vec![(0, Bind::Uniform(p.camera)), (1, Bind::Uniform(p.globals)), (2, Bind::Read(dems[0])), (4, Bind::Read(tiles))];
+                let colour = targets.colour(frame)?;
+                frame.draw_each(HILLSHADE, colour, None, binds, calls, vec![(2, dems)]).map_err(run)?;
+            }
+            GroundDraw::Vector(p) => {
+                if p.draws.is_empty() {
+                    continue;
+                }
+                // A call's slot travels in the high bits of its first vertex (`vector_shader.wgsl`).
+                const SLOT_SHIFT: u32 = 22;
+                let dem0 = *placeholder.get_or_insert_with(|| frame.import(fields.placeholder_dem.clone()));
+                let tiles = frame.import(p.tiles);
+                let mut calls = Vec::with_capacity(p.draws.len());
+                let (mut dems, mut vertices, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+                for d in p.draws {
+                    assert!(d.slot < 1 << (32 - SLOT_SHIFT), "a vector layer drew {} tiles in a frame; its pass carries at most {}", d.slot + 1, 1u32 << (32 - SLOT_SHIFT));
+                    assert!(d.index_count < 1 << SLOT_SHIFT, "a vector tile has {} indices; a call carries at most {}", d.index_count, 1u32 << SLOT_SHIFT);
+                    calls.push(DrawCall { vertices: d.index_count, instances: 1, first_vertex: d.slot << SLOT_SHIFT });
+                    dems.push(d.dem.map_or(dem0, |m| frame.import(m)));
+                    vertices.push(frame.import(d.vertices));
+                    indices.push(frame.import(d.indices));
+                }
+                let binds = vec![(0, Bind::Uniform(p.camera)), (1, Bind::Read(tiles)), (2, Bind::Read(dems[0])), (4, Bind::Read(vertices[0])), (5, Bind::Read(indices[0]))];
+                let colour = targets.colour(frame)?;
+                frame.draw_each(VECTOR, colour, None, binds, calls, vec![(2, dems), (4, vertices), (5, indices)]).map_err(run)?;
+            }
+            GroundDraw::Markers { globals, instances, span: (start, end) } => {
+                if start == end {
+                    continue;
+                }
+                let instances = frame.import(instances);
+                let calls = vec![DrawCall { vertices: (end - start) * 6, instances: 1, first_vertex: start * 6 }];
+                let colour = targets.colour(frame)?;
+                frame.draw(MARKERS, colour, None, vec![(0, Bind::Uniform(globals)), (1, Bind::Read(instances))], calls).map_err(run)?;
+            }
+            GroundDraw::Tubes { block, vertices, indices, range } => {
+                let (vertices, indices) = (frame.import(vertices), frame.import(indices));
+                let calls = vec![DrawCall { vertices: range.end - range.start, instances: 1, first_vertex: range.start }];
+                let colour = targets.colour(frame)?;
+                let depth = Some(targets.depth(frame)?);
+                frame.draw(TUBES, colour, depth, vec![(0, Bind::Uniform(block)), (1, Bind::Read(vertices)), (2, Bind::Read(indices))], calls).map_err(run)?;
+            }
+            GroundDraw::Custom { layer, first_program } => {
+                let mut draw = CustomDraw { frame, targets, first: first_program, depth: custom_depth(layer) };
+                custom(layer, &mut draw)?;
+            }
+        }
+    }
+    Ok(())
 }

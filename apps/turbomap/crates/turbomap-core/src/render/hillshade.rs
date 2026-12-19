@@ -2,14 +2,12 @@
 //! fragment shader computes slope + aspect from the gradient of the
 //! decoded elevation field and shades accordingly.
 
-use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
-use crate::{scene::Scene, style::HillshadeStyle, tile::TileId};
+use crate::{scene::Scene, style::HillshadeStyle};
 
-use super::{terrain::TerrainCache, vector::fade_alpha, DEPTH_FORMAT};
+use super::{terrain::TerrainCache, vector::fade_alpha};
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -45,12 +43,6 @@ struct Globals {
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
-struct Vertex {
-    corner: [f32; 2],
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable)]
 struct Instance {
     world_origin: [f32; 2],
     world_size: f32,
@@ -60,255 +52,49 @@ struct Instance {
     alpha: f32,
 }
 
-/// Output of [`HillshadePipeline::prepare`]: the tile draw list, index-
-/// aligned with the instances uploaded by `prepare`. No cache
-/// references — `draw` re-looks tiles up immutably via `peek_entry`.
+/// Output of [`HillshadePipeline::prepare`]: what Run's hillshade pass draws: the camera and globals blocks, the
+/// tiles' placements (written to `tiles` for this frame) and each tile's DEM, a call each. No DEM, nothing drawn.
 pub(crate) struct PreparedHillshade {
-    tiles: Vec<TileId>,
+    pub(crate) camera: Vec<u8>,
+    pub(crate) globals: Vec<u8>,
+    pub(crate) tiles: vermeer_passes::run::Memory,
+    pub(crate) dems: Vec<vermeer_passes::run::Memory>,
 }
 
 pub(crate) struct HillshadePipeline {
-    pipeline: wgpu::RenderPipeline,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    /// Number of indices in the subdivided grid — `16 * 16 * 6` for
-    /// the current `GRID=16` setting. Stored so the draw call uses
-    /// the right range.
-    index_count: u32,
+    /// The frame's tile placements: written each frame, read by Run's hillshade program.
     instance_buffer: wgpu::Buffer,
+    instances: vermeer_passes::run::Memory,
     instance_capacity: u64,
-    camera_buffer: wgpu::Buffer,
-    globals_buffer: wgpu::Buffer,
-    camera_bind_group: wgpu::BindGroup,
     /// DEM tile halo in source pixels. Used to compute `halo_uv` so
     /// the vertex shader can map the displayed 256² geography to the
     /// interior of the (256 + 2*halo)² texture, leaving the halo
     /// ring available for gradient sampling without ClampToEdge
     /// seams.
     halo_px: u32,
-    device: Arc<wgpu::Device>,
+    account: vermeer_gpu::Account,
     queue: crate::upload::UploadQueue,
 }
 
+/// A storage buffer for `capacity` tile placements, made through `account`, and the same as Run memory.
+fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+    let owned = account.buffer(&wgpu::BufferDescriptor {
+        label: Some("turbomap-hillshade-tiles"),
+        size: capacity * std::mem::size_of::<Instance>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+}
+
 impl HillshadePipeline {
-    /// Build the hillshade pipeline. The DEM bind-group layout is
-    /// borrowed from `TerrainCache` — this pipeline does NOT own its
-    /// own DEM texture cache. The Map orchestrates per-tile DEM bind
-    /// group binding at render time.
-    pub(crate) fn new(
-        device: Arc<wgpu::Device>,
-        queue: crate::upload::UploadQueue,
-        surface_format: wgpu::TextureFormat,
-        terrain_bgl: &wgpu::BindGroupLayout,
-        halo_px: u32,
-    ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("turbomap-hillshade-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("hillshade_shader.wgsl").into()),
-        });
-
-        let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("turbomap-hillshade-camera-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    // VERTEX too — the vertex shader reads halo_uv
-                    // out of Globals to inset the displayed quad's
-                    // UV into the DEM texture's non-halo interior.
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("turbomap-hillshade-layout"),
-            bind_group_layouts: &[Some(&camera_bgl), Some(terrain_bgl)],
-            immediate_size: 0,
-        });
-
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        };
-        let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Instance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 1,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 8,
-                    shader_location: 2,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32,
-                    offset: 12,
-                    shader_location: 3,
-                },
-            ],
-        };
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("turbomap-hillshade-pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(vertex_layout), Some(instance_layout)],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Hillshade is the SECOND displaced layer drawn at the
-            // same DEM positions as the raster basemap, but the two
-            // displace by *different* exaggerations (the basemap uses
-            // `TerrainOptions::exaggeration`, hillshade uses its
-            // style's) and through slightly different shader paths,
-            // so their depths don't agree. In the per-pass era the
-            // hillshade pass cleared depth before testing, making its
-            // LessEqual test a guaranteed pass; with the whole frame
-            // in ONE pass the cleared-buffer trick is gone, so encode
-            // the same observable semantics directly: always pass,
-            // never write. The basemap owns the depth buffer; the
-            // hillshade colour just blends on top.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: super::multisample_state(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // 17×17 vertex grid → 16×16 quads → 512 triangles per tile.
-        // Enough resolution to express terrain detail down to ~16 m
-        // at zoom 9 (one cell ≈ 256 m / 16 vertices). Tile-edge
-        // vertices fall on integer divisions of the tile so adjacent
-        // tiles agree on their shared edge and the mesh doesn't
-        // crack — provided the DEM tiles have halo>=1, which our
-        // turbo_terrain_rgb preset enforces.
-        const GRID: u32 = 16;
-        let mut vertices: Vec<Vertex> = Vec::with_capacity(((GRID + 1) * (GRID + 1)) as usize);
-        for vy in 0..=GRID {
-            for vx in 0..=GRID {
-                vertices.push(Vertex {
-                    corner: [vx as f32 / GRID as f32, vy as f32 / GRID as f32],
-                });
-            }
-        }
-        let mut indices: Vec<u16> = Vec::with_capacity((GRID * GRID * 6) as usize);
-        for vy in 0..GRID {
-            for vx in 0..GRID {
-                let i = (vy * (GRID + 1) + vx) as u16;
-                let i_right = i + 1;
-                let i_down = i + (GRID + 1) as u16;
-                let i_diag = i_down + 1;
-                // Two triangles per cell, CCW from top-left.
-                indices.extend_from_slice(&[i, i_right, i_diag, i, i_diag, i_down]);
-            }
-        }
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-hillshade-quad-vb"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("turbomap-hillshade-quad-ib"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-
+    /// The hillshade layer's state: its tile placements, written each frame through `account`'s buffer.
+    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue, halo_px: u32) -> Self {
         let instance_capacity = 256u64;
-        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-hillshade-instance"),
-            size: instance_capacity * std::mem::size_of::<Instance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-hillshade-camera"),
-            size: std::mem::size_of::<CameraUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("turbomap-hillshade-globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("turbomap-hillshade-camera-bg"),
-            layout: &camera_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: camera_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: globals_buffer.as_entire_binding(),
-                },
-            ],
-        });
-
-        let index_count = indices.len() as u32;
-        Self {
-            pipeline,
-            vertex_buffer,
-            index_buffer,
-            index_count,
-            instance_buffer,
-            instance_capacity,
-            camera_buffer,
-            globals_buffer,
-            camera_bind_group,
-            halo_px,
-            device,
-            queue,
-        }
+        let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
+        Self { instance_buffer, instances, instance_capacity, halo_px, account, queue }
     }
 
-    /// CPU half of a frame: camera/globals/instance uploads plus LRU
-    /// touches for every DEM tile the draw list references.
     pub(crate) fn prepare(
         &mut self,
         scene: &Scene,
@@ -324,13 +110,10 @@ impl HillshadePipeline {
         let origin = camera.center.to_world();
 
         // Upload camera + globals.
-        self.queue.write_buffer(
-            &self.camera_buffer,
-            0,
-            bytemuck::bytes_of(&CameraUniform {
-                view_proj: camera.view_projection_matrix_rtc(origin, (vw, vh)),
-            }),
-        );
+        let camera_block = bytemuck::bytes_of(&CameraUniform {
+            view_proj: camera.view_projection_matrix_rtc(origin, (vw, vh)),
+        })
+        .to_vec();
         // Halo UV is `halo / (256 + 2*halo)` — the fraction of texture
         // width that the halo ring occupies on each side. The vertex
         // shader interpolates the displayed quad's UV in
@@ -342,10 +125,7 @@ impl HillshadePipeline {
         } else {
             self.halo_px as f32 / (256.0 + 2.0 * self.halo_px as f32)
         };
-        self.queue.write_buffer(
-            &self.globals_buffer,
-            0,
-            bytemuck::bytes_of(&Globals {
+        let globals_block = bytemuck::bytes_of(&Globals {
                 sun_dir: sun_direction(style.sun_azimuth_deg, style.sun_altitude_deg),
                 exaggeration: style.exaggeration,
                 shadow_color: linearise(style.shadow_color),
@@ -354,18 +134,22 @@ impl HillshadePipeline {
                 _pad0: 0,
                 halo_uv,
                 meters_to_world,
-            }),
-        );
+            })
+        .to_vec();
 
         // One draw per visible tile (no ancestor-fallback for DEM yet —
         // missing tiles are just skipped). Build instance buffer flat.
         // Per-tile alpha is a smoothstep from the tile's own ingest age
         // so late arrivals fade in independently rather than snapping.
         let mut instances: Vec<Instance> = Vec::new();
-        let mut tiles: Vec<TileId> = Vec::new();
+        let mut dems: Vec<vermeer_passes::run::Memory> = Vec::new();
         for tile in scene.visible_tiles() {
             if let Some(age) = terrain.age_secs(tile) {
-                let _ = terrain.get_entry(tile); // bump LRU
+                let dem = terrain
+                    .get_entry(tile)
+                    .unwrap_or_else(|| panic!("DEM tile {tile:?} has an age, so it is resident"))
+                    .memory
+                    .clone();
                 let (nw, _) = tile.world_bounds();
                 let world_size = 1.0 / (1u64 << tile.z) as f32;
                 instances.push(Instance {
@@ -373,14 +157,14 @@ impl HillshadePipeline {
                     world_size,
                     alpha: fade_alpha(age, fade_in_secs),
                 });
-                tiles.push(tile);
+                dems.push(dem);
             }
         }
 
         if instances.is_empty() {
             // Nothing to draw — the Map-level frame clear replaces the
             // old clear-only pass.
-            return PreparedHillshade { tiles: Vec::new() };
+            return PreparedHillshade { camera: camera_block, globals: globals_block, tiles: self.instances.clone(), dems };
         }
 
         if (instances.len() as u64) > self.instance_capacity {
@@ -388,47 +172,15 @@ impl HillshadePipeline {
             while new_cap < instances.len() as u64 {
                 new_cap *= 2;
             }
-            self.instance_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("turbomap-hillshade-instance"),
-                size: new_cap * std::mem::size_of::<Instance>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            (self.instance_buffer, self.instances) = instance_storage(&self.account, new_cap);
             self.instance_capacity = new_cap;
         }
         self.queue
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
 
-        PreparedHillshade { tiles }
+        PreparedHillshade { camera: camera_block, globals: globals_block, tiles: self.instances.clone(), dems }
     }
 
-    /// GPU half of the frame: replay the prepared tile list inside the
-    /// Map's single render pass. `prepare` already touched every tile,
-    /// so the read-only `peek_entry` lookups can't miss within one
-    /// `Map::render`.
-    pub(crate) fn draw(
-        &self,
-        prepared: &PreparedHillshade,
-        terrain: &TerrainCache,
-        pass: &mut wgpu::RenderPass<'_>,
-    ) {
-        if prepared.tiles.is_empty() {
-            return;
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
-        pass.set_bind_group(0, &self.camera_bind_group, &[]);
-
-        for (i, tile) in prepared.tiles.iter().enumerate() {
-            let entry = terrain
-                .peek_entry(*tile)
-                .expect("prepare touched this DEM tile");
-            pass.set_bind_group(1, &entry.bind_group, &[]);
-            pass.draw_indexed(0..self.index_count, 0, i as u32..i as u32 + 1);
-        }
-    }
 }
 
 /// Convert (azimuth, altitude) in degrees to a unit-vector sun direction

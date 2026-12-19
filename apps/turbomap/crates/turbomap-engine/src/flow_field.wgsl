@@ -74,5 +74,6 @@ fn vs_main(
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Brighten toward the tip so the streak reads directional.
     let a = u.color.a * (0.35 + 0.65 * in.along);
-    return vec4<f32>(u.color.rgb, a);
+    // Premultiplied, laid over what is beneath (Run's `over`): what straight-alpha blending drew.
+    return vec4<f32>(u.color.rgb * a, a);
 }
