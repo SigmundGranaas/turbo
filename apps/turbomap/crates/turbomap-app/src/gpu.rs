@@ -96,7 +96,7 @@ impl GpuContext {
             .find(|f| f.is_srgb())
             .unwrap_or(caps.formats[0]);
         let alpha_mode = caps.alpha_modes[0];
-        let timeline = vermeer_gpu::Timeline::new(device.clone(), queue.clone());
+        let timeline = { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
 
         Self {
             instance,

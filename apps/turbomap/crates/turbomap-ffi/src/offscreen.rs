@@ -62,7 +62,7 @@ pub fn headless() -> Option<GpuContext> {
         trace: wgpu::Trace::Off,
     }))
     .ok()?;
-    let timeline = vermeer_gpu::Timeline::new(device.clone(), queue.clone());
+    let timeline = { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
 
     Some(GpuContext {
         timeline,

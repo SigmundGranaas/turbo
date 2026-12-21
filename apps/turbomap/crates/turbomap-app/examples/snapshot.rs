@@ -324,7 +324,7 @@ fn main() {
         view_formats: &[],
     });
 
-    let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue));
+    let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue), vermeer_gpu::DeviceFacts::measured(&device.adapter_info()));
 
     let mut map = Map::new(
         timeline,

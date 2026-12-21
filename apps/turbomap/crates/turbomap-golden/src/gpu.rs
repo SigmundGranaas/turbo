@@ -73,7 +73,7 @@ pub fn headless() -> Option<Gpu> {
     // exists and will not open a device is a failure to see, never a skip.
     .unwrap_or_else(|e| panic!("turbomap-golden: {adapter_name} refused a device: {e}"));
 
-    let timeline = vermeer_gpu::Timeline::new(device.clone(), queue.clone());
+    let timeline = { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
     Some(Gpu {
         device: Arc::new(device),
         queue: Arc::new(queue),

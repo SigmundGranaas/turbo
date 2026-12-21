@@ -4733,7 +4733,7 @@ mod render_error_tests {
                 .expect("device");
         let uploads = crate::upload::UploadQueue::new(queue.get_timestamp_period());
         let mut map = Map::new(
-            vermeer_gpu::Timeline::new(device.clone(), queue.clone()),
+            { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) },
             uploads,
             wgpu::TextureFormat::Rgba8UnormSrgb,
             (64, 64),
