@@ -66,6 +66,8 @@ pub struct TurbomapEngine {
     /// `render()` applies decoded tiles under a per-frame budget. See
     /// [`crate::codec`].
     decode_queue: crate::codec::DecodeQueue,
+    /// Decoded tiles are applied within a wall-time budget a frame ([`Self::apply_whatever_is_decoded`] ends it).
+    apply_by_the_clock: bool,
     /// Per-vector-layer style generation, bumped on every (re)install. A
     /// tessellation result carries the epoch it was built against; apply
     /// drops it on mismatch — a repaint/rebuild that raced a decode must
@@ -127,6 +129,7 @@ impl TurbomapEngine {
             decode_queue: crate::codec::DecodeQueue::new(decode),
             #[cfg(target_arch = "wasm32")]
             decode_queue: crate::codec::DecodeQueue::new(),
+            apply_by_the_clock: true,
             vector_style_epochs: HashMap::new(),
             cloud_field_source: None,
             custom_layer_kinds: HashMap::new(),
@@ -155,6 +158,16 @@ impl TurbomapEngine {
 
     /// Pin the frame animation clock (haze drift, custom-layer time) for
     /// deterministic rendering; `None` returns to the wall clock.
+    /// **Every frame applies every tile decoded by then**, with no wall-time
+    /// budget: for a host whose frames bound their own uploads (a budgeted
+    /// [`turbomap_core::upload::Uploader`]). Under the clock a frame's picture
+    /// depends on how fast the machine was: a tile whose apply fell past the
+    /// budget is drawn a frame later, and a harness that draws a fixed count
+    /// of frames saw two pictures of one fixture.
+    pub fn apply_whatever_is_decoded(&mut self) {
+        self.apply_by_the_clock = false;
+    }
+
     pub fn set_time_override(&mut self, secs: Option<f32>) {
         self.map.set_time_override(secs);
     }
@@ -542,7 +555,9 @@ impl TurbomapEngine {
     /// rendering.
     pub fn pump_decoded(&mut self) {
         use crate::codec::{DecodedKind, QueueKey};
-        let budget = if self.map.is_camera_animating() {
+        let budget = if !self.apply_by_the_clock {
+            std::time::Duration::MAX
+        } else if self.map.is_camera_animating() {
             crate::codec::APPLY_BUDGET_MOVING
         } else {
             crate::codec::APPLY_BUDGET_SETTLED
