@@ -190,7 +190,6 @@ impl RunPasses {
             if self.shapes.len() > SHAPES {
                 let oldest = *self.shapes.iter().min_by_key(|(_, (_, last))| *last).map(|(k, _)| k).expect("more than one shape");
                 self.shapes.remove(&oldest);
-                self.pool.take_back();
             }
         }
         let (made, last) = self.shapes.get_mut(&shape).expect("made above");
