@@ -1334,7 +1334,7 @@ impl Map {
         initial_camera: Camera,
         options: MapOptions,
     ) -> Result<Self, MapError> {
-        let tiles = timeline.memory().account("turbomap.tiles", vermeer_gpu::Hold::Spare);
+        let tiles = timeline.memory().account("turbomap.tiles", vermeer_gpu::Hold::Kept);
         let buffers = timeline.memory().account("turbomap.buffers", vermeer_gpu::Hold::Shown);
         let renderer = Renderer::new(&timeline, surface_format, initial_size)?;
         // The shadow field's heights and the ambient-occlusion field: what drawing the relief takes.
