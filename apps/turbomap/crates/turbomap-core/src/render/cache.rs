@@ -372,7 +372,7 @@ mod tests {
                 .expect("device");
         let uploads = crate::upload::UploadQueue::new(1.0);
         let mut cache = TextureCache::new(
-            vermeer_gpu::memory(&device).account("tiles", vermeer_gpu::Hold::Spare),
+            vermeer_gpu::memory(&device).account("tiles", vermeer_gpu::Hold::Kept),
             uploads.clone(),
             64 << 20,
             wgpu::TextureFormat::Rgba8Unorm,
