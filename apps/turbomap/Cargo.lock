@@ -2133,7 +2133,7 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 [[package]]
 name = "naga"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -4539,17 +4539,17 @@ dependencies = [
 [[package]]
 name = "vermeer-blocks-wire"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 
 [[package]]
 name = "vermeer-color"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 
 [[package]]
 name = "vermeer-gpu"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 dependencies = [
  "ash",
  "libc",
@@ -4566,7 +4566,7 @@ dependencies = [
 [[package]]
 name = "vermeer-passes"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 dependencies = [
  "naga",
  "serde_json",
@@ -4582,7 +4582,7 @@ dependencies = [
 [[package]]
 name = "vermeer-trace"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -4591,12 +4591,12 @@ dependencies = [
 [[package]]
 name = "vermeer-work"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 
 [[package]]
 name = "vermeer-work-browser"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 dependencies = [
  "js-sys",
  "vermeer-work",
@@ -4608,7 +4608,7 @@ dependencies = [
 [[package]]
 name = "vermeer-work-executor"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-deque",
@@ -5017,7 +5017,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=a6221041765a9d2cbcb95e4c0550eb9199c599f3#a6221041765a9d2cbcb95e4c0550eb9199c599f3"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0f95e73bba99adeb721d8ac03224e48ea67c91ff#0f95e73bba99adeb721d8ac03224e48ea67c91ff"
 dependencies = [
  "android_system_properties",
  "arrayvec",
