@@ -15,6 +15,12 @@ workspace = true
 # one is fine). Off by default so `cargo test --workspace` stays GPU-free.
 gpu-tests = []
 
+# Tiles read by the `image` crate, and `TurbomapEngine::new` with it. A host
+# with a picture reader of its own turns it off and hands the reader to
+# `TurbomapEngine::with_pictures`; the engine then links no image codec.
+image = ["dep:image"]
+default = ["image"]
+
 [dependencies]
 turbomap-core = { path = "../turbomap-core" }
 vermeer-gpu.workspace = true
@@ -25,7 +31,7 @@ bytemuck.workspace = true
 # jpeg on top of the workspace's png: external basemaps (Google satellite,
 # Esri imagery) serve JPEG; without it `ingest_raster_encoded` fails to decode
 # and the host re-fetches forever. png+jpeg covers every base layer we offer.
-image = { workspace = true, features = ["jpeg"] }
+image = { workspace = true, features = ["jpeg"], optional = true }
 log.workspace = true
 serde_json.workspace = true
 web-time.workspace = true

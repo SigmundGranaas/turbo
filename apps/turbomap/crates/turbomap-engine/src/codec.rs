@@ -1,7 +1,7 @@
 //! The decode queue — image decode OFF the render thread (plan B4.1).
 //!
 //! Before this, `ingest_raster_encoded`/`ingest_terrain_encoded` ran
-//! `image::load_from_memory` on the calling thread — the render thread on
+//! the image decode on the calling thread — the render thread on
 //! Android (mitigated by time-slicing the ingest drain), the main thread on
 //! web. Now `ingest_*` only *accepts bytes*: decode runs on the host's
 //! [`turbomap_core::work::Executor`] (native) or inline under the apply
@@ -38,6 +38,30 @@ use web_time::Instant;
 ///   that: `bl=true` on every frame, pans measured mid-cold-load).
 pub(crate) const APPLY_BUDGET_MOVING: Duration = Duration::from_millis(6);
 pub(crate) const APPLY_BUDGET_SETTLED: Duration = Duration::from_millis(32);
+
+/// A tile's picture as RGBA8, row by row: `rgba` is `width * height * 4`.
+pub struct TilePicture {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Reads one tile's encoded picture (PNG or JPEG, whatever the host's
+/// sources serve), on the thread it is called on. `None` for bytes it cannot
+/// read whole: the tile then goes back to pending.
+pub type ReadPicture = fn(&[u8]) -> Option<TilePicture>;
+
+/// [`ReadPicture`] through the `image` crate.
+#[cfg(feature = "image")]
+pub(crate) fn read_with_image(bytes: &[u8]) -> Option<TilePicture> {
+    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = picture.dimensions();
+    Some(TilePicture {
+        rgba: picture.into_raw(),
+        width,
+        height,
+    })
+}
 
 /// What a decode job is for — also the dedup key.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -95,7 +119,7 @@ pub(crate) enum DecodedKind {
     },
 }
 
-fn decode(job: DecodeJob) -> (QueueKey, Option<Decoded>) {
+fn decode(job: DecodeJob, read: ReadPicture) -> (QueueKey, Option<Decoded>) {
     let DecodeJob {
         key,
         bytes,
@@ -103,18 +127,16 @@ fn decode(job: DecodeJob) -> (QueueKey, Option<Decoded>) {
         dem_encoding,
     } = job;
     match &key {
-        QueueKey::Raster { .. } => match image::load_from_memory(&bytes) {
-            Ok(img) => {
-                let img = img.to_rgba8();
-                let (w, h) = img.dimensions();
-                let kind = DecodedKind::Image {
-                    rgba: img.into_raw(),
-                    w,
-                    h,
-                };
+        QueueKey::Raster { .. } => match read(&bytes) {
+            Some(TilePicture {
+                rgba,
+                width: w,
+                height: h,
+            }) => {
+                let kind = DecodedKind::Image { rgba, w, h };
                 (key.clone(), Some(Decoded { key, kind }))
             }
-            Err(_) => (key, None),
+            None => (key, None),
         },
         QueueKey::Terrain { .. } => {
             let Some(enc) = dem_encoding else {
@@ -124,19 +146,14 @@ fn decode(job: DecodeJob) -> (QueueKey, Option<Decoded>) {
                     key.describe()
                 )
             };
-            match image::load_from_memory(&bytes) {
-                Ok(img) => {
-                    let img = img.to_rgba8();
-                    let (w, h) = img.dimensions();
-                    match turbomap_core::decode_dem_rgba(img.as_raw(), w, h, enc) {
-                        Some(dem) => {
-                            let kind = DecodedKind::Dem { dem };
-                            (key.clone(), Some(Decoded { key, kind }))
-                        }
-                        None => (key, None),
-                    }
+            let dem = read(&bytes)
+                .and_then(|p| turbomap_core::decode_dem_rgba(&p.rgba, p.width, p.height, enc));
+            match dem {
+                Some(dem) => {
+                    let kind = DecodedKind::Dem { dem };
+                    (key.clone(), Some(Decoded { key, kind }))
                 }
-                Err(_) => (key, None),
+                None => (key, None),
             }
         }
         QueueKey::Vector { tile, .. } => {
@@ -186,6 +203,7 @@ impl Drop for Receipt {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct DecodeQueue {
+    read: ReadPicture,
     executor: Arc<dyn turbomap_core::work::Executor>,
     results_tx: crossbeam_channel::Sender<Outcome>,
     results: crossbeam_channel::Receiver<Outcome>,
@@ -198,9 +216,10 @@ pub(crate) struct DecodeQueue {
 impl DecodeQueue {
     /// Decodes run on `executor`, which the host owns (see
     /// [`turbomap_core::work`]). The engine spawns no thread of its own.
-    pub fn new(executor: Arc<dyn turbomap_core::work::Executor>) -> Self {
+    pub fn new(executor: Arc<dyn turbomap_core::work::Executor>, read: ReadPicture) -> Self {
         let (results_tx, results) = crossbeam_channel::unbounded();
         Self {
+            read,
             executor,
             results_tx,
             results,
@@ -231,8 +250,9 @@ impl DecodeQueue {
             key: Some(key),
             results: self.results_tx.clone(),
         };
+        let read = self.read;
         self.executor.spawn(Box::new(move || {
-            let (key, decoded) = decode(job);
+            let (key, decoded) = decode(job, read);
             // Ran: the receipt must not also report it lost.
             receipt.key = None;
             let _ = receipt.results.send(Outcome::Done(key, decoded));
@@ -276,14 +296,16 @@ impl DecodeQueue {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct DecodeQueue {
+    read: ReadPicture,
     jobs: std::collections::VecDeque<DecodeJob>,
     in_flight: HashSet<QueueKey>,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl DecodeQueue {
-    pub fn new() -> Self {
+    pub fn new(read: ReadPicture) -> Self {
         Self {
+            read,
             jobs: std::collections::VecDeque::new(),
             in_flight: HashSet::new(),
         }
@@ -314,7 +336,7 @@ impl DecodeQueue {
     pub fn drain(&mut self, budget: Duration, mut apply: impl FnMut(Decoded)) {
         let start = Instant::now();
         while let Some(job) = self.jobs.pop_front() {
-            let (key, decoded) = decode(job);
+            let (key, decoded) = decode(job, self.read);
             self.in_flight.remove(&key);
             if let Some(d) = decoded {
                 apply(d);
@@ -330,7 +352,7 @@ impl DecodeQueue {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "image", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
@@ -351,7 +373,7 @@ mod tests {
 
     #[test]
     fn decodes_off_thread_and_applies_within_budget() {
-        let mut q = DecodeQueue::new(pool());
+        let mut q = DecodeQueue::new(pool(), read_with_image);
         let key = QueueKey::Terrain {
             tile: TileId::new(3, 1, 2),
         };
@@ -387,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_decode_failure_clears_the_key_for_retry() {
-        let mut q = DecodeQueue::new(pool());
+        let mut q = DecodeQueue::new(pool(), read_with_image);
         let key = QueueKey::Raster {
             layer_id: "base".into(),
             tile: TileId::new(1, 0, 0),
@@ -412,7 +434,7 @@ mod tests {
             .line(&[(0, 0), (4096, 4096)], &[])
             .finish()
             .finish();
-        let mut q = DecodeQueue::new(pool());
+        let mut q = DecodeQueue::new(pool(), read_with_image);
         let key = QueueKey::Vector {
             layer_id: "roads-l".into(),
             tile: TileId::new(3, 1, 2),
@@ -452,7 +474,7 @@ mod tests {
             }
         }
         let host = Arc::new(OnCaller(Default::default()));
-        let mut q = DecodeQueue::new(host.clone());
+        let mut q = DecodeQueue::new(host.clone(), read_with_image);
         let key = QueueKey::Raster {
             layer_id: "base".into(),
             tile: TileId::new(1, 0, 0),
@@ -485,7 +507,7 @@ mod tests {
                 drop(job);
             }
         }
-        let mut q = DecodeQueue::new(Arc::new(Discards));
+        let mut q = DecodeQueue::new(Arc::new(Discards), read_with_image);
         let key = QueueKey::Vector {
             layer_id: "roads".into(),
             tile: TileId::new(3, 1, 2),

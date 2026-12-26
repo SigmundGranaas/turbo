@@ -19,6 +19,7 @@ pub mod geojson;
 pub mod host_resolver;
 pub mod resolver;
 
+pub use codec::{ReadPicture, TilePicture};
 pub use custom_layers::FlowFieldLayer;
 pub use engine::{hits_to_json, CustomLayerFactory, DrainStats, TurbomapEngine};
 pub use geojson::GeoJsonVectorSource;

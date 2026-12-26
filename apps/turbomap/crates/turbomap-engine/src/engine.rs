@@ -66,6 +66,8 @@ pub struct TurbomapEngine {
     /// `render()` applies decoded tiles under a per-frame budget. See
     /// [`crate::codec`].
     decode_queue: crate::codec::DecodeQueue,
+    /// Reads a tile's picture ([`fetch_decode`]).
+    read_picture: crate::codec::ReadPicture,
     /// Decoded tiles are applied within a wall-time budget a frame ([`Self::apply_whatever_is_decoded`] ends it).
     apply_by_the_clock: bool,
     /// Per-vector-layer style generation, bumped on every (re)install. A
@@ -90,6 +92,7 @@ impl TurbomapEngine {
     /// Build an engine on the host's device timeline (`turbomap_core::Map::new`). `resolver` maps
     /// the scene's declarative sources to concrete tile sources.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "image")]
     pub fn new(
         timeline: vermeer_gpu::Timeline,
         uploads: turbomap_core::upload::UploadQueue,
@@ -102,6 +105,37 @@ impl TurbomapEngine {
         // the engine's (see `turbomap_core::work`). wasm has no threads and
         // decodes inline under the apply budget, so takes none.
         #[cfg(not(target_arch = "wasm32"))] decode: Arc<dyn turbomap_core::work::Executor>,
+    ) -> Result<Self, MapError> {
+        Self::with_pictures(
+            timeline,
+            uploads,
+            surface_format,
+            size,
+            camera,
+            options,
+            resolver,
+            #[cfg(not(target_arch = "wasm32"))]
+            decode,
+            crate::codec::read_with_image,
+        )
+    }
+
+    /// [`TurbomapEngine::new`] for a host with a picture reader of its own:
+    /// `read` reads every raster and terrain tile's bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pictures(
+        timeline: vermeer_gpu::Timeline,
+        uploads: turbomap_core::upload::UploadQueue,
+        surface_format: wgpu::TextureFormat,
+        size: (u32, u32),
+        camera: CameraState,
+        options: MapOptions,
+        resolver: Box<dyn SourceResolver>,
+        // Where tile decode and tessellation run: the host's threads, not
+        // the engine's (see `turbomap_core::work`). wasm has no threads and
+        // decodes inline under the apply budget, so takes none.
+        #[cfg(not(target_arch = "wasm32"))] decode: Arc<dyn turbomap_core::work::Executor>,
+        read: crate::codec::ReadPicture,
     ) -> Result<Self, MapError> {
         let max_texture_size = timeline.device().limits().max_texture_dimension_2d;
         let pixel_ratio = options.pixel_ratio.max(0.5);
@@ -126,13 +160,14 @@ impl TurbomapEngine {
             max_texture_size,
             pixel_ratio,
             #[cfg(not(target_arch = "wasm32"))]
-            decode_queue: crate::codec::DecodeQueue::new(decode),
+            decode_queue: crate::codec::DecodeQueue::new(decode, read),
             #[cfg(target_arch = "wasm32")]
-            decode_queue: crate::codec::DecodeQueue::new(),
+            decode_queue: crate::codec::DecodeQueue::new(read),
             apply_by_the_clock: true,
             vector_style_epochs: HashMap::new(),
             cloud_field_source: None,
             custom_layer_kinds: HashMap::new(),
+            read_picture: read,
         };
         // The built-in demo/diagnostic custom layer — registered by default
         // so every host (desktop, Android, web) can declare
@@ -452,7 +487,9 @@ impl TurbomapEngine {
                 match req {
                     PendingTile::Raster { layer_id, tile } => {
                         if let Some(src) = self.raster_sources.get(&layer_id).cloned() {
-                            if let Some((rgba, w, h)) = fetch_decode(src.as_ref(), tile) {
+                            if let Some((rgba, w, h)) =
+                                fetch_decode(src.as_ref(), tile, self.read_picture)
+                            {
                                 self.map.ingest_raster(&layer_id, tile, &rgba, w, h);
                                 stats.raster_tiles += 1;
                             }
@@ -460,7 +497,9 @@ impl TurbomapEngine {
                     }
                     PendingTile::Terrain { tile } => {
                         if let Some(src) = self.terrain_source.clone() {
-                            if let Some(dem) = fetch_decode_dem(src.as_ref(), tile) {
+                            if let Some(dem) =
+                                fetch_decode_dem(src.as_ref(), tile, self.read_picture)
+                            {
                                 self.map.ingest_terrain_tile(tile, &dem);
                                 stats.terrain_tiles += 1;
                             }
@@ -1898,17 +1937,23 @@ fn vector_value_to_string(value: &turbomap_core::VectorValue) -> String {
 
 /// Fetch one tile and decode it to RGBA8. Returns `None` on any failure —
 /// a missing tile degrades to "not yet loaded", never a panic.
-fn fetch_decode(src: &dyn TileSource, tile: TileId) -> Option<(Vec<u8>, u32, u32)> {
-    let raw = src.request(tile).ok()?;
-    let img = image::load_from_memory(&raw.bytes).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    Some((img.into_raw(), w, h))
+fn fetch_decode(
+    src: &dyn TileSource,
+    tile: TileId,
+    read: crate::codec::ReadPicture,
+) -> Option<(Vec<u8>, u32, u32)> {
+    let picture = read(&src.request(tile).ok()?.bytes)?;
+    Some((picture.rgba, picture.width, picture.height))
 }
 
 /// As [`fetch_decode`], but runs the DEM codec too: image bytes → real
 /// heights + coverage, per the source's declared encoding (plan D3).
-fn fetch_decode_dem(src: &dyn TileSource, tile: TileId) -> Option<turbomap_core::dem::DecodedDem> {
-    let (rgba, w, h) = fetch_decode(src, tile)?;
+fn fetch_decode_dem(
+    src: &dyn TileSource,
+    tile: TileId,
+    read: crate::codec::ReadPicture,
+) -> Option<turbomap_core::dem::DecodedDem> {
+    let (rgba, w, h) = fetch_decode(src, tile, read)?;
     turbomap_core::decode_dem_rgba(&rgba, w, h, src.dem_encoding())
 }
 
