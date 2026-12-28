@@ -83,7 +83,7 @@ impl MarkerPipeline {
         for (seg, markers) in segments.iter().enumerate() {
             let start = instances.len() as u32;
             for m in markers {
-                let world = m.lng_lat.to_world();
+                let world = m.lng_lat.to_world().nearest_to(camera.center.to_world());
                 let (sx, sy) =
                     world_to_screen(&camera, (world.x as f32, world.y as f32), viewport_px);
                 // Cheap on-screen cull with a generous margin.

@@ -143,14 +143,15 @@ impl HillshadePipeline {
         // so late arrivals fade in independently rather than snapping.
         let mut instances: Vec<Instance> = Vec::new();
         let mut dems: Vec<munch_passes::run::Memory> = Vec::new();
-        for tile in scene.visible_tiles() {
+        for placed in scene.placed_tiles() {
+            let tile = placed.tile;
             if let Some(age) = terrain.age_secs(tile) {
                 let dem = terrain
                     .get_entry(tile)
                     .unwrap_or_else(|| panic!("DEM tile {tile:?} has an age, so it is resident"))
                     .memory
                     .clone();
-                let (nw, _) = tile.world_bounds();
+                let nw = placed.north_west();
                 let world_size = 1.0 / (1u64 << tile.z) as f32;
                 instances.push(Instance {
                     world_origin: [(nw.x - origin.x) as f32, (nw.y - origin.y) as f32],

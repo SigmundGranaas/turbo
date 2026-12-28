@@ -2352,7 +2352,8 @@ impl Map {
         let original = self.cam.camera;
         // Candidate: zoom only, centre unchanged. We only raycast against it.
         let mut cand = original;
-        cand.zoom = self.zoom_bounds().clamp(original.zoom + factor.log2());
+        let (w, h) = self.viewport_px;
+        cand.zoom = original.zoom_range((f64::from(w), f64::from(h))).clamp(original.zoom + factor.log2());
         self.cam.camera = cand;
         let after = self.screen_to_ground_lng_lat(focus_px);
         let result = if after.hit_terrain {
@@ -2612,6 +2613,8 @@ impl Map {
     }
 
     fn sync_scenes(&mut self) {
+        let (w, h) = self.viewport_px;
+        self.cam.camera = self.cam.camera.held_to_world((f64::from(w), f64::from(h)));
         self.clamp_pitch_above_terrain();
         for l in self.basemap.layers.iter_mut() {
             match l {
@@ -2647,7 +2650,7 @@ impl Map {
             .cam
             .camera
             .pixel_to_world(screen_px, (w as f64, h as f64));
-        world.to_lat_lng()
+        world.on_the_globe().to_lat_lng()
     }
 
     /// Terrain-aware screen→ground: where the view ray through `screen_px`
@@ -2774,7 +2777,7 @@ impl Map {
     /// the same displaced-z the terrain mesh uses, so they land exactly where
     /// the ground is drawn.
     pub fn try_lng_lat_to_screen(&self, lng_lat: LatLng) -> Option<(f64, f64)> {
-        let world = lng_lat.to_world();
+        let world = lng_lat.to_world().nearest_to(self.cam.camera.center.to_world());
         let (w, h) = self.viewport_px;
         let vp = (w as f64, h as f64);
         let proj = if self.terrain.data.is_some() {
@@ -2975,6 +2978,8 @@ impl Map {
                         let (nw, se) = t.world_bounds();
                         let (cx, cy) = ((nw.x + se.x) * 0.5, (nw.y + se.y) * 0.5);
                         let (dx, dy) = (cx - eye.x, cy - eye.y);
+                        // The nearest of the worlds it is drawn in.
+                        let dx = dx - dx.round();
                         let len = (dx * dx + dy * dy).sqrt();
                         if len > 1e-12 {
                             ((vx * dx + vy * dy) / len) as f32
@@ -3256,7 +3261,7 @@ impl Map {
             let LayerEntry::Vector(v) = layer else {
                 continue;
             };
-            for tile in v.scene.visible_tiles() {
+            for crate::tile::PlacedTile { tile, world } in v.scene.placed_tiles() {
                 let Some(entry) = v.cache.peek(tile) else {
                     continue;
                 };
@@ -3272,7 +3277,7 @@ impl Map {
                     continue;
                 };
                 let local = (
-                    (click_world.0 * n - tile.x as f64) * extent_local,
+                    ((click_world.0 - f64::from(world)) * n - tile.x as f64) * extent_local,
                     (click_world.1 * n - tile.y as f64) * extent_local,
                 );
                 let local_tol = world_tol * n * extent_local;

@@ -5,7 +5,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::{scene::Scene, tile::TileId};
+use crate::scene::Scene;
+use crate::tile::{PlacedTile, TileId};
 
 use super::terrain::TerrainCache;
 use super::vector_cache::VectorMeshCache;
@@ -130,15 +131,16 @@ impl VectorPipeline {
         // children of the same parent stops us drawing the ancestor
         // N times per frame. Ancestors render first so any child
         // that *is* loaded paints on top with its own fade-in.
-        let mut to_draw: Vec<(TileId, f32)> = Vec::new();
-        let mut fallback_ancestors: std::collections::HashSet<TileId> =
+        let mut to_draw: Vec<(PlacedTile, f32)> = Vec::new();
+        let mut fallback_ancestors: std::collections::HashSet<PlacedTile> =
             std::collections::HashSet::new();
-        for tile in scene.visible_tiles() {
+        for placed in scene.placed_tiles() {
+            let PlacedTile { tile, world } = placed;
             if let Some(age) = cache.age_secs(tile) {
                 let alpha = fade_alpha(age, fade_in_secs);
-                to_draw.push((tile, alpha));
+                to_draw.push((placed, alpha));
             } else if let Some(ancestor) = cache.nearest_ancestor(tile) {
-                fallback_ancestors.insert(ancestor);
+                fallback_ancestors.insert(PlacedTile { tile: ancestor, world });
             }
         }
         // Drain the HashSet into a Vec, then sort `(z, x, y)`.
@@ -147,12 +149,12 @@ impl VectorPipeline {
         // draw in a different order every frame — overlapping
         // ancestor tiles would visibly "fight about who is on
         // top", which is the flicker the user reported.
-        let mut ancestors: Vec<TileId> = fallback_ancestors
+        let mut ancestors: Vec<PlacedTile> = fallback_ancestors
             .into_iter()
-            .filter(|a| cache.peek(*a).is_some())
+            .filter(|a| cache.peek(a.tile).is_some())
             .collect();
-        ancestors.sort_by_key(|a| (a.z, a.x, a.y));
-        let mut ordered: Vec<(TileId, f32)> = ancestors.into_iter().map(|a| (a, 1.0)).collect();
+        ancestors.sort_by_key(|a| (a.tile.z, a.world, a.tile.x, a.tile.y));
+        let mut ordered: Vec<(PlacedTile, f32)> = ancestors.into_iter().map(|a| (a, 1.0)).collect();
         ordered.extend(to_draw);
         let to_draw = ordered;
         let draw_count = to_draw.len();
@@ -168,7 +170,9 @@ impl VectorPipeline {
             };
             let (dash_len, gap_len) = dash.unwrap_or((0.0, 0.0));
             let mut bytes = vec![0u8; draw_count * TILE_STRIDE];
-            for (i, (tile, alpha)) in to_draw.iter().enumerate() {
+            for (i, (placed, alpha)) in to_draw.iter().enumerate() {
+                let tile = placed.tile;
+                let nw = placed.north_west();
                 let off = i * TILE_STRIDE;
                 bytes[off..off + 4].copy_from_slice(&alpha.to_le_bytes());
                 bytes[off + 4..off + 8].copy_from_slice(&use_paint.to_le_bytes());
@@ -186,8 +190,8 @@ impl VectorPipeline {
                 // relative offset, not the ~0.5 absolute coord. The span is
                 // exactly representable either way.
                 let span = 1.0f64 / (1u64 << tile.z) as f64;
-                let ox = (tile.x as f64 * span - origin.x) as f32;
-                let oy = (tile.y as f64 * span - origin.y) as f32;
+                let ox = (nw.x - origin.x) as f32;
+                let oy = (nw.y - origin.y) as f32;
                 bytes[off + 32..off + 36].copy_from_slice(&ox.to_le_bytes());
                 bytes[off + 36..off + 40].copy_from_slice(&oy.to_le_bytes());
                 bytes[off + 40..off + 44].copy_from_slice(&(span as f32).to_le_bytes());
@@ -198,7 +202,7 @@ impl VectorPipeline {
                 // ancestor's matching quadrant (deep zoom), else the flat
                 // placeholder UV. `dem_src` (the tile to bind) replays in `draw`.
                 let (dem_src, dem_uv_origin, dem_uv_size) = match terrain.as_deref_mut() {
-                    Some(t) => t.resolve_subuv(*tile, terrain_halo_uv),
+                    Some(t) => t.resolve_subuv(tile, terrain_halo_uv),
                     None => (None, [0.0, 0.0], 1.0),
                 };
                 bytes[off + 48..off + 52].copy_from_slice(&dem_uv_origin[0].to_le_bytes());
@@ -221,7 +225,7 @@ impl VectorPipeline {
         // nothing (its slot stays, so the slots keep lining up with the blocks written above).
         let mut draws = Vec::with_capacity(draw_count);
         for (i, (tile, _)) in to_draw.iter().enumerate() {
-            let entry = cache.get(*tile).unwrap_or_else(|| panic!("vector tile {tile:?} was resolved this frame and nothing evicts while a frame is prepared"));
+            let entry = cache.get(tile.tile).unwrap_or_else(|| panic!("vector tile {tile:?} was resolved this frame and nothing evicts while a frame is prepared"));
             if entry.index_count == 0 {
                 continue;
             }

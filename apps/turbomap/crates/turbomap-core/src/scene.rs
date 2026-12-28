@@ -20,7 +20,7 @@ use web_time::Instant;
 use crate::{
     camera::{Camera, CameraAnimation},
     geo::WorldPoint,
-    tile::TileId,
+    tile::{PlacedTile, TileId},
 };
 
 /// Above this pitch the tile selection switches from the legacy single-zoom
@@ -158,7 +158,7 @@ pub struct Scene {
     /// inputs collapses that to one compute per distinct camera. `RefCell`
     /// because the callers hold `&Scene`. Always fresh: a moved camera changes
     /// the key, so the next query misses and recomputes (no explicit invalidation).
-    visible_memo: RefCell<Option<(VisibleKey, Vec<TileId>)>>,
+    visible_memo: RefCell<Option<(VisibleKey, Vec<PlacedTile>)>>,
     /// Target on-screen tile edge (px) the 3D LOD refines toward. Larger =
     /// coarser = FEWER tiles requested. Defaults to [`LOD_SSE_TARGET_PX`]; the
     /// DEM/terrain scene runs a coarser target than the imagery (relief geometry
@@ -276,19 +276,32 @@ impl Scene {
     /// either explodes or gets trimmed to a near sliver. At/near pitch 0 it's
     /// the legacy single-level rectangle — the 2D map + goldens are unchanged.
     pub fn visible_tiles(&self) -> Vec<TileId> {
+        distinct(&self.placed_tiles())
+    }
+
+    /// [`Self::visible_tiles`] where each is drawn: a view across the 180th
+    /// meridian holds tiles of two worlds, and a tile can be in both.
+    pub fn placed_tiles(&self) -> Vec<PlacedTile> {
         let key = self.visible_key();
         if let Some((k, tiles)) = self.visible_memo.borrow().as_ref() {
             if *k == key {
                 return tiles.clone();
             }
         }
-        let tiles = if self.camera.pitch_deg > LOD_PITCH_DEG {
-            self.lod_tiles()
-        } else {
-            self.tiles_for_margin(0)
-        };
+        let tiles = self.placed_within(0);
         *self.visible_memo.borrow_mut() = Some((key, tiles.clone()));
         tiles
+    }
+
+    /// The tiles whose labels and icons can reach into the viewport: an anchor
+    /// may lie `margin_px` outside it, in a tile that is itself not visible.
+    pub fn placed_within(&self, margin_px: u32) -> Vec<PlacedTile> {
+        if self.camera.pitch_deg > LOD_PITCH_DEG {
+            // The pitched quadtree walks the camera's own world only.
+            self.lod_tiles().into_iter().map(|tile| PlacedTile { tile, world: 0 }).collect()
+        } else {
+            self.tiles_for_margin_at(margin_px, self.tile_zoom())
+        }
     }
 
     /// Bit-exact fingerprint of every input [`Self::visible_tiles`] depends on,
@@ -387,7 +400,7 @@ impl Scene {
         let z = self.tile_zoom();
         let overview_z = z.saturating_sub(OVERVIEW_DEPTH).max(self.min_zoom);
         if overview_z < z {
-            for t in self.tiles_for_margin_at(0, overview_z) {
+            for t in distinct(&self.tiles_for_margin_at(0, overview_z)) {
                 if seen.insert(t) {
                     out.push((t, TileTier::Overview));
                 }
@@ -511,12 +524,12 @@ impl Scene {
     }
 
     fn tiles_for_margin(&self, margin_px: u32) -> Vec<TileId> {
-        self.tiles_for_margin_at(margin_px, self.tile_zoom())
+        distinct(&self.tiles_for_margin_at(margin_px, self.tile_zoom()))
     }
 
     /// As [`Self::tiles_for_margin`] but at an explicit tile zoom `z` (used to
     /// also request a coarse overview level as a guaranteed backdrop).
-    fn tiles_for_margin_at(&self, margin_px: u32, z: u8) -> Vec<TileId> {
+    fn tiles_for_margin_at(&self, margin_px: u32, z: u8) -> Vec<PlacedTile> {
         // We unproject the four (margin-extended) viewport corners onto
         // the ground plane to get the actual visible-on-ground area.
         // For pitch=0 / bearing=0 this collapses to the legacy
@@ -544,6 +557,9 @@ impl Scene {
         let vh = self.viewport_px.1 as f64;
         let m = margin_px as f64;
         let corners_px = [(-m, -m), (vw + m, -m), (vw + m, vh + m), (-m, vh + m)];
+        // Looking down, the view may reach into the world beside the camera's
+        // own; a pitched footprint reaches for the horizon and keeps to one.
+        let (west, east) = if self.camera.pitch_deg > LOD_PITCH_DEG { (0.0, 1.0) } else { (-1.0, 2.0) };
         let mut min_world_x = f64::INFINITY;
         let mut max_world_x = f64::NEG_INFINITY;
         let mut min_world_y = f64::INFINITY;
@@ -553,7 +569,7 @@ impl Scene {
             // Clamp to valid Mercator world bounds — at high pitch
             // corners can fall off the world plane (behind the
             // horizon).
-            let wx = w.x.clamp(0.0, 1.0);
+            let wx = w.x.clamp(west, east);
             let wy = w.y.clamp(0.0, 1.0);
             min_world_x = min_world_x.min(wx);
             max_world_x = max_world_x.max(wx);
@@ -575,8 +591,13 @@ impl Scene {
         // trimming toward the camera so the near field (what the user is
         // looking at) is always kept and the far horizon — which fades into
         // haze/sky anyway — is what gets dropped.
-        let min_x = min_x.max(0).min((n - 1) as i64) as u32;
-        let max_x = max_x.max(0).min((n - 1) as i64) as u32;
+        let n_i = n as i64;
+        let min_x = min_x.clamp(west as i64 * n_i, east as i64 * n_i - 1);
+        let max_x = max_x.clamp(west as i64 * n_i, east as i64 * n_i - 1);
+        let placed = |x: i64, y: u32| PlacedTile {
+            tile: TileId::new(z, x.rem_euclid(n_i) as u32, y),
+            world: x.div_euclid(n_i) as i32,
+        };
         let min_y = min_y.max(0).min((n - 1) as i64) as u32;
         let max_y = max_y.max(0).min((n - 1) as i64) as u32;
 
@@ -590,12 +611,12 @@ impl Scene {
             // Bigger arrays are useless: backpressure deferred them anyway,
             // and we'd just spend cycles enumerating them every frame.
             let centre = self.camera.center.to_world();
-            let cx = ((centre.x * n as f64) as i64).clamp(min_x as i64, max_x as i64);
+            let cx = ((centre.x * n as f64) as i64).clamp(min_x, max_x);
             let cy = ((centre.y * n as f64) as i64).clamp(min_y as i64, max_y as i64);
             let mut radius = 1i64;
             loop {
-                let nx0 = (cx - radius).max(min_x as i64) as u32;
-                let nx1 = (cx + radius).min(max_x as i64) as u32;
+                let nx0 = (cx - radius).max(min_x);
+                let nx1 = (cx + radius).min(max_x);
                 let ny0 = (cy - radius).max(min_y as i64) as u32;
                 let ny1 = (cy + radius).min(max_y as i64) as u32;
                 let c = ((nx1 - nx0 + 1) as usize) * ((ny1 - ny0 + 1) as usize);
@@ -604,7 +625,7 @@ impl Scene {
                     let mut out = Vec::with_capacity(c);
                     for y in ny0..=ny1 {
                         for x in nx0..=nx1 {
-                            out.push(TileId::new(z, x, y));
+                            out.push(placed(x, y));
                         }
                     }
                     return out;
@@ -616,18 +637,26 @@ impl Scene {
         let mut out = Vec::with_capacity(count);
         for y in min_y..=max_y {
             for x in min_x..=max_x {
-                out.push(TileId::new(z, x, y));
+                out.push(placed(x, y));
             }
         }
         out
     }
 }
 
+/// The tiles placed, each once, in their first placement's order.
+fn distinct(placed: &[PlacedTile]) -> Vec<TileId> {
+    let mut seen = HashSet::with_capacity(placed.len());
+    placed.iter().map(|p| p.tile).filter(|t| seen.insert(*t)).collect()
+}
+
 fn tile_centre_sq_distance(t: TileId, world_centre: WorldPoint) -> f64 {
     let n = (1u64 << t.z) as f64;
     let cx = (t.x as f64 + 0.5) / n;
     let cy = (t.y as f64 + 0.5) / n;
+    // To the nearest of the worlds it is drawn in.
     let dx = cx - world_centre.x;
+    let dx = dx - dx.round();
     let dy = cy - world_centre.y;
     dx * dx + dy * dy
 }
@@ -1094,5 +1123,25 @@ mod tests {
             let s: Vec<TileId> = scored.into_iter().map(|(t, ..)| t).collect();
             assert_eq!(h, s, "score diverged from historical order @ {cam:?}");
         }
+    }
+
+    #[test]
+    fn a_view_across_the_180th_meridian_is_covered_on_both_sides_of_it() {
+        // Fiji, in a window two tiles wide: the tiles west of the line are the
+        // world's last, the ones east of it its first, one world on.
+        let scene = Scene::new(Camera::new(crate::geo::LatLng::new(-18.0, 180.0), 6.0), (512, 256), 0, 14);
+        let placed = scene.placed_tiles();
+        let (west, east) = scene.viewport_world_bounds();
+        for step in 0..=20 {
+            let x = west.x + (east.x - west.x) * (0.001 + 0.998 * f64::from(step) / 20.0);
+            assert!(
+                placed.iter().any(|p| {
+                    let nw = p.north_west();
+                    x >= nw.x && x < nw.x + 1.0 / f64::from(1u32 << p.tile.z)
+                }),
+                "nothing is drawn at world x {x}"
+            );
+        }
+        assert_eq!(scene.visible_tiles().len(), placed.len(), "no tile is on both sides of a view this close in");
     }
 }

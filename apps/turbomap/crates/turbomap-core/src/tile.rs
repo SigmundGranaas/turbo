@@ -21,6 +21,23 @@ pub struct SubUv {
     pub size: f64,
 }
 
+/// A tile where it is drawn: the world repeats east and west, so the same tile
+/// can be on screen in the camera's own world and in the one beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PlacedTile {
+    pub tile: TileId,
+    /// Worlds east of the camera's own (negative: west).
+    pub world: i32,
+}
+
+impl PlacedTile {
+    /// The tile's north-west corner, on the plane the worlds repeat along.
+    pub fn north_west(self) -> WorldPoint {
+        let (nw, _) = self.tile.world_bounds();
+        WorldPoint::new(nw.x + f64::from(self.world), nw.y)
+    }
+}
+
 impl TileId {
     pub const fn new(z: u8, x: u32, y: u32) -> Self {
         Self { z, x, y }

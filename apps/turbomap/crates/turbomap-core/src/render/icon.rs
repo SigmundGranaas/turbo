@@ -10,6 +10,7 @@ use crate::{
     camera::Camera,
     scene::Scene,
     sprite::{SpriteAtlas, SPRITE_ATLAS_H, SPRITE_ATLAS_W},
+    tile::PlacedTile,
 };
 
 use super::vector_cache::VectorMeshCache;
@@ -143,22 +144,23 @@ impl IconPipeline {
         self.frame_viewport = [viewport_px.0, viewport_px.1];
 
         let start = self.staged.len() as u32;
-        for tile in scene.visible_tiles() {
+        for PlacedTile { tile, world } in scene.placed_within(crate::text::ANCHOR_REACH_PX) {
             let Some(entry) = cache.get(tile) else {
                 continue;
             };
             for icon in &entry.icons {
+                let world_pos = crate::text::in_world(icon.world_pos, world);
                 // A POI marker's dot only draws if its label survived — dot
                 // and label cull as one unit (no orphan dots).
                 if icon.requires_label
-                    && !marker_anchors.contains(&crate::text::anchor_key(icon.world_pos))
+                    && !marker_anchors.contains(&crate::text::anchor_key(world_pos))
                 {
                     continue;
                 }
                 let Some(info) = self.atlas.get(&icon.sprite) else {
                     continue;
                 };
-                let (sx, sy) = world_to_screen(&camera, icon.world_pos, viewport_px);
+                let (sx, sy) = world_to_screen(&camera, world_pos, viewport_px);
                 let h = icon.size_px;
                 let w = icon.size_px * info.width as f32 / info.height.max(1) as f32;
                 if sx < -w || sx > viewport_px.0 + w || sy < -h || sy > viewport_px.1 + h {

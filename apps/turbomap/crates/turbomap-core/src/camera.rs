@@ -840,6 +840,51 @@ impl Camera {
         }
     }
 
+    /// The zooms this camera may take in `viewport_px`: its [`ZoomBounds`],
+    /// and no further out than where the world still covers the viewport both
+    /// ways. Past that there is nothing to show around it, and beside it the
+    /// same places again; at it, every place is on screen once at most.
+    pub fn zoom_range(self, viewport_px: (f64, f64)) -> ZoomBounds {
+        let (sin, cos) = self.bearing_deg.to_radians().sin_cos();
+        let across = viewport_px.0 * cos.abs() + viewport_px.1 * sin.abs();
+        let down = viewport_px.0 * sin.abs() + viewport_px.1 * cos.abs();
+        let covers = (across.max(down) / TILE_SIZE_PX).log2();
+        let max = self.zoom_bounds.max;
+        ZoomBounds { min: self.zoom_bounds.min.max(covers).min(max), max }
+    }
+
+    /// This camera where the world fills `viewport_px`: zoomed in to
+    /// [`Self::zoom_range`], and north or south no further than the world's
+    /// edge at the viewport's. East and west have no edge. A camera already
+    /// there is returned unchanged. A pitched one sees a horizon, so only its
+    /// zoom is held.
+    pub fn held_to_world(mut self, viewport_px: (f64, f64)) -> Self {
+        if !(viewport_px.0 > 0.0 && viewport_px.1 > 0.0) {
+            return self;
+        }
+        let zoom = self.zoom_range(viewport_px).clamp(self.zoom);
+        if zoom != self.zoom {
+            self.zoom = zoom;
+        }
+        let centre = self.center.to_world();
+        let mut held = centre.on_the_globe();
+        if self.pitch_deg == 0.0 {
+            let (w, h) = viewport_px;
+            let ys = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|px| self.pixel_to_world(px, viewport_px).y);
+            let top = ys.iter().copied().fold(f64::INFINITY, f64::min);
+            let bottom = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if top < 0.0 {
+                held.y -= top;
+            } else if bottom > 1.0 {
+                held.y -= bottom - 1.0;
+            }
+        }
+        if held != centre {
+            self.center = held.to_lat_lng();
+        }
+        self
+    }
+
     /// Zoom by a multiplicative `factor` (`>1` zooms in, `<1` zooms out)
     /// while keeping `focus_px` over the same world point. `viewport_px` is
     /// the viewport size in pixels.
@@ -866,7 +911,7 @@ impl Camera {
             return self;
         }
         let focus_world_before = self.pixel_to_world(focus_px, viewport_px);
-        self.zoom = self.zoom_bounds.clamp(self.zoom + factor.log2());
+        self.zoom = self.zoom_range(viewport_px).clamp(self.zoom + factor.log2());
         // After the (clamped) zoom change, the same focus pixel maps to a
         // different world point. Shift the centre so the focus world point
         // lands back under the focus pixel. With tilt we re-unproject
@@ -1648,9 +1693,10 @@ mod tests {
             "clamped at max: {}",
             cam.zoom
         );
-        // Zooming out hard from the floor can't go below MIN_ZOOM.
+        // Zooming out hard from the floor can't go below MIN_ZOOM, in a view
+        // the world still covers there.
         let mut cam = Camera::new(LatLng::new(0.0, 0.0), MIN_ZOOM + 0.5);
-        cam.zoom_around(0.25, focus, viewport); // -2 levels requested
+        cam.zoom_around(0.25, (20.0, 20.0), (256.0, 192.0)); // -2 levels requested
         assert!(
             (cam.zoom - MIN_ZOOM).abs() < 1e-12,
             "clamped at min: {}",
@@ -2205,5 +2251,51 @@ mod fit_tests {
             Err(FitError::Longitude { .. })
         ));
         assert_eq!(LatLngBounds::containing(std::iter::empty()), Ok(None));
+    }
+
+    /// The world's top and bottom edge in pixels, seen by `c`.
+    fn world_edges(c: Camera, viewport: (f64, f64)) -> (f64, f64) {
+        let y = |w: f64| c.world_to_screen(WorldPoint::new(c.center.to_world().x, w), viewport).expect("in front").1;
+        (y(0.0), y(1.0))
+    }
+
+    #[test]
+    fn a_pan_stops_at_the_worlds_edge() {
+        let viewport = (1200.0, 800.0);
+        for dy in [90_000.0, -90_000.0] {
+            let mut c = Camera::new(LatLng::new(40.0, 10.0), 5.0);
+            c.pan_by_pixels(0.0, dy);
+            let c = c.held_to_world(viewport);
+            let (top, bottom) = world_edges(c, viewport);
+            assert!(top < 0.5 && bottom > viewport.1 - 0.5, "bare ground after a pan of {dy}: the world spans {top}..{bottom}");
+        }
+    }
+
+    #[test]
+    fn a_zoom_out_stops_where_the_world_covers_the_view() {
+        for viewport in [(1200.0, 800.0), (500.0, 900.0)] {
+            let mut c = Camera::new(LatLng::new(40.0, 10.0), 5.0);
+            c.zoom_around(0.001, (30.0, 40.0), viewport);
+            let c = c.held_to_world(viewport);
+            let across = c.pixels_per_world_unit();
+            assert!((across - viewport.0.max(viewport.1)).abs() < 1e-6, "the world is {across} px across a view of {viewport:?}");
+            let (top, bottom) = world_edges(c, viewport);
+            assert!(top < 0.5 && bottom > viewport.1 - 0.5, "the world spans {top}..{bottom} of {viewport:?}");
+        }
+    }
+
+    #[test]
+    fn a_pan_east_goes_round_the_world() {
+        let viewport = (800.0, 600.0);
+        let mut c = Camera::new(LatLng::new(0.0, 179.0), 4.0);
+        c.pan_by_pixels(-100.0, 0.0);
+        let c = c.held_to_world(viewport);
+        assert!((-180.0..-170.0).contains(&c.center.lng), "past the 180th meridian is {}", c.center.lng);
+    }
+
+    #[test]
+    fn a_camera_inside_the_world_is_not_moved() {
+        let c = Camera::new(LatLng::new(60.39, 5.32), 9.3);
+        assert_eq!(c.held_to_world((1024.0, 768.0)), c);
     }
 }

@@ -102,6 +102,18 @@ pub struct LabelRequest {
     pub weight: f32,
 }
 
+impl LabelRequest {
+    /// This label in the world `world` places east of its tile's own.
+    pub fn in_world(&self, world: i32) -> Self {
+        let mut label = self.clone();
+        label.world_pos = crate::text::in_world(label.world_pos, world);
+        for p in label.path.iter_mut().flatten() {
+            *p = crate::text::in_world(*p, world);
+        }
+        label
+    }
+}
+
 /// One sprite "intent" extracted from a tile: a named icon to draw at a
 /// world-space point (a POI marker or a route-shield background).
 #[derive(Debug, Clone)]
@@ -418,6 +430,14 @@ pub fn tessellate(tile_id: TileId, tile: &VectorTile, style: &VectorStyle) -> Te
                         }
                     } else if let Geometry::Point(points) = &feature.geometry {
                         for &p in points {
+                            // A tile carries the points around it too (OMT's
+                            // places: a whole tile's width, so at zoom 0 the
+                            // worlds beside this one). Each is drawn by the
+                            // tile it is in, and by that one only.
+                            let own = 0..extent as i32;
+                            if !(own.contains(&p.0) && own.contains(&p.1)) {
+                                continue;
+                            }
                             let (wx, wy) = tile_local_to_world(tile_id, extent, p);
                             let world_pos = (wx as f32, wy as f32);
                             // Icon behind, label on top — at the same anchor
@@ -1151,6 +1171,58 @@ mod tests {
             "rank 3 should become sort_key 3, got {}",
             out.labels[0].sort_key,
         );
+    }
+
+    #[test]
+    fn a_label_belongs_to_the_tile_its_place_is_in() {
+        // The zoom-0 tile of a real source carries the places a whole world to
+        // either side as well; drawn, they label countries where no land is.
+        let mut props = HashMap::new();
+        props.insert(
+            "name".to_owned(),
+            crate::vector::Value::String("Oslo".into()),
+        );
+        props.insert("rank".to_owned(), crate::vector::Value::Int(3));
+        let feat = Feature {
+            id: 0,
+            geom_type: GeomType::Point,
+            geometry: Geometry::Point(vec![(2048 - 4096, 2048), (2048, 2048), (2048 + 4096, 2048), (0, 0), (4096, 0)]),
+            properties: props,
+        };
+        let tile = VectorTile {
+            layers: vec![crate::vector::Layer {
+                name: "place".into(),
+                version: 2,
+                extent: 4096,
+                features: vec![feat],
+            }],
+        };
+        let style = VectorStyle {
+            background: Color::rgb(255, 255, 255),
+            rules: vec![Rule {
+                source_layer: "place".into(),
+                filter: Filter::Always,
+                paint: Paint::Text {
+                    text_field: "name".into(),
+                    font_size_px: 14.0,
+                    color: Color::rgb(0, 0, 0),
+                    halo_color: Color::rgba(0, 0, 0, 0),
+                    halo_width: 0.0,
+                    rank_field: Some("rank".into()),
+                    along_line: false,
+                    icon: None,
+                    left_anchor: false,
+                    letter_spacing: 0.0,
+                    weight: 0.0,
+                },
+                min_zoom: 0,
+                max_zoom: 22,
+                interactive: false,
+            }],
+        };
+        let out = tessellate(TileId::new(0, 0, 0), &tile, &style);
+        let at: Vec<_> = out.labels.iter().map(|l| l.world_pos).collect();
+        assert_eq!(at, [(0.5, 0.5), (0.0, 0.0)], "its own places, and its own edge only");
     }
 
     #[test]
