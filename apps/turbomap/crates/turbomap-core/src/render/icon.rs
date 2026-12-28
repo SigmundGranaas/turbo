@@ -41,11 +41,11 @@ pub(crate) struct PreparedIcons {
 pub(crate) struct IconPipeline {
     /// The frame's instances, nine words each, written for Run's icon program to read (`icon_shader.wgsl`).
     instance_buffer: wgpu::Buffer,
-    instances: vermeer_passes::run::Memory,
+    instances: munch_passes::run::Memory,
     instance_capacity: u64,
     /// The sprite atlas, as Run reads it.
-    atlas_memory: vermeer_passes::run::Memory,
-    account: vermeer_gpu::Account,
+    atlas_memory: munch_passes::run::Memory,
+    account: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
     atlas: SpriteAtlas,
     staged: Vec<IconInstance>,
@@ -60,18 +60,18 @@ pub(crate) struct IconPipeline {
 const _: () = assert!(std::mem::size_of::<IconInstance>() == 9 * 4);
 
 /// A buffer for `capacity` icons, made through `account`, read as storage by Run's icon program.
-fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+fn instance_storage(account: &munch_gpu::Account, capacity: u64) -> (wgpu::Buffer, munch_passes::run::Memory) {
     let owned = account.buffer(&wgpu::BufferDescriptor {
         label: Some("turbomap-icon-instance"),
         size: capacity * std::mem::size_of::<IconInstance>() as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+    (wgpu::Buffer::clone(&owned), munch_passes::run::Memory::buffer(owned))
 }
 
 impl IconPipeline {
-    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(account: munch_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         let instance_capacity = 512u64;
         let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
         // The procedural atlas: built once, uploaded once; a single-channel distance field.
@@ -113,7 +113,7 @@ impl IconPipeline {
             instance_buffer,
             instances,
             instance_capacity,
-            atlas_memory: vermeer_passes::run::Memory::texture(atlas_texture),
+            atlas_memory: munch_passes::run::Memory::texture(atlas_texture),
             account,
             queue,
             atlas,

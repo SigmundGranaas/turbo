@@ -135,8 +135,8 @@ struct DrawBatch {
 /// One call of Run's raster pass: a batch's instances `[first, first + count)` drawn from its basemap texture and
 /// its DEM tile (`None`: the flat placeholder, no DEM resident for it).
 pub(crate) struct PreparedBatch {
-    pub(crate) tile: vermeer_passes::run::Memory,
-    pub(crate) dem: Option<vermeer_passes::run::Memory>,
+    pub(crate) tile: munch_passes::run::Memory,
+    pub(crate) dem: Option<munch_passes::run::Memory>,
     pub(crate) first: u32,
     pub(crate) count: u32,
 }
@@ -145,12 +145,12 @@ pub(crate) struct PreparedBatch {
 /// instances (written to `instances` for this frame) and the batches over them. No batch means nothing to draw.
 pub(crate) struct PreparedRaster {
     /// The tile mesh and its index list (`index_count` indices).
-    pub(crate) mesh: vermeer_passes::run::Memory,
-    pub(crate) mesh_indices: vermeer_passes::run::Memory,
+    pub(crate) mesh: munch_passes::run::Memory,
+    pub(crate) mesh_indices: munch_passes::run::Memory,
     pub(crate) index_count: u32,
     pub(crate) camera: Vec<u8>,
     pub(crate) globals: Vec<u8>,
-    pub(crate) instances: vermeer_passes::run::Memory,
+    pub(crate) instances: munch_passes::run::Memory,
     pub(crate) batches: Vec<PreparedBatch>,
 }
 
@@ -229,13 +229,13 @@ impl Default for TerrainConfig {
 
 pub(crate) struct RasterPipeline {
     /// The tile mesh (three floats a vertex: corner x, y, skirt) and its index list, read by Run's raster program.
-    pub(crate) mesh: vermeer_passes::run::Memory,
-    pub(crate) mesh_indices: vermeer_passes::run::Memory,
+    pub(crate) mesh: munch_passes::run::Memory,
+    pub(crate) mesh_indices: munch_passes::run::Memory,
     /// Index count of the subdivided-grid mesh. With `GRID=16` → 16×16 quads plus the skirt.
     pub(crate) index_count: u32,
     /// The frame's instances: written each frame, read by Run's raster program.
     instance_buffer: wgpu::Buffer,
-    instances: vermeer_passes::run::Memory,
+    instances: munch_passes::run::Memory,
     instance_capacity: u64,
     /// When each currently-drawn tile FIRST appeared on screen (not when its
     /// bytes were ingested). The fade-in ramps from this, so a cache-served
@@ -243,20 +243,20 @@ pub(crate) struct RasterPipeline {
     /// "fresh fades, cached snaps" inconsistency. Pruned each frame to the
     /// drawn set, so it stays bounded by viewport coverage.
     first_seen: std::collections::HashMap<TileId, web_time::Instant>,
-    account: vermeer_gpu::Account,
+    account: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
 }
 
 /// A storage buffer for `capacity` instances, made through `account`: the buffer the frame's instances are written to,
 /// and the same as Run memory.
-fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+fn instance_storage(account: &munch_gpu::Account, capacity: u64) -> (wgpu::Buffer, munch_passes::run::Memory) {
     let owned = account.buffer(&wgpu::BufferDescriptor {
         label: Some("turbomap-raster-instances"),
         size: capacity * std::mem::size_of::<Instance>() as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+    (wgpu::Buffer::clone(&owned), munch_passes::run::Memory::buffer(owned))
 }
 
 impl RasterPipeline {
@@ -266,7 +266,7 @@ impl RasterPipeline {
     /// the vertex shader can sample heights and displace the
     /// subdivided tile mesh.
     /// The raster layer's state: its mesh, made once through `account`, and its instances, written each frame.
-    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(account: munch_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         // 17×17 vertex grid → 16×16 quads → 512 triangles per tile.
         // Same resolution as the hillshade mesh so the two layers
         // line up exactly across shared world positions. Tile-edge
@@ -339,7 +339,7 @@ impl RasterPipeline {
         }
         let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
         let storage = |label: &'static str, contents: &[u8]| {
-            vermeer_passes::run::Memory::buffer(account.buffer_init(&wgpu::util::BufferInitDescriptor {
+            munch_passes::run::Memory::buffer(account.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents,
                 usage: wgpu::BufferUsages::STORAGE,

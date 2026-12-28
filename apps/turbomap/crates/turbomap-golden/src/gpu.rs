@@ -18,7 +18,7 @@ pub struct Gpu {
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
     /// The device's timeline: one a device, made here as a host makes it, and what a map is drawn on.
-    pub timeline: vermeer_gpu::Timeline,
+    pub timeline: munch_gpu::Timeline,
     /// Human-readable adapter name, surfaced in test logs so a golden
     /// mismatch can be attributed to a driver change.
     pub adapter_name: String,
@@ -73,7 +73,7 @@ pub fn headless() -> Option<Gpu> {
     // exists and will not open a device is a failure to see, never a skip.
     .unwrap_or_else(|e| panic!("turbomap-golden: {adapter_name} refused a device: {e}"));
 
-    let timeline = { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
+    let timeline = { let facts = munch_gpu::DeviceFacts::measured(&device.adapter_info()); munch_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
     Some(Gpu {
         device: Arc::new(device),
         queue: Arc::new(queue),

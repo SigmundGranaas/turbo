@@ -94,7 +94,7 @@ impl TurbomapEngine {
     #[allow(clippy::too_many_arguments)]
     #[cfg(feature = "image")]
     pub fn new(
-        timeline: vermeer_gpu::Timeline,
+        timeline: munch_gpu::Timeline,
         uploads: turbomap_core::upload::UploadQueue,
         surface_format: wgpu::TextureFormat,
         size: (u32, u32),
@@ -124,7 +124,7 @@ impl TurbomapEngine {
     /// `read` reads every raster and terrain tile's bytes.
     #[allow(clippy::too_many_arguments)]
     pub fn with_pictures(
-        timeline: vermeer_gpu::Timeline,
+        timeline: munch_gpu::Timeline,
         uploads: turbomap_core::upload::UploadQueue,
         surface_format: wgpu::TextureFormat,
         size: (u32, u32),

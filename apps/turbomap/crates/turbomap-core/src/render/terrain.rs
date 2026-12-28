@@ -127,11 +127,11 @@ impl Default for TerrainOptions {
 /// every draw and render flat geometry.
 pub(crate) struct TerrainShared {
     /// The flat DEM a tile with no DEM resident draws with: one texel, 0 m, covered. As Run memory.
-    pub(crate) placeholder: vermeer_passes::run::Memory,
+    pub(crate) placeholder: munch_passes::run::Memory,
 }
 
 impl TerrainShared {
-    pub(crate) fn new(account: &vermeer_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(account: &munch_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
         let placeholder_tex = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-terrain-placeholder"),
             size: wgpu::Extent3d {
@@ -166,7 +166,7 @@ impl TerrainShared {
                 depth_or_array_layers: 1,
             },
         );
-        Self { placeholder: vermeer_passes::run::Memory::texture(placeholder_tex) }
+        Self { placeholder: munch_passes::run::Memory::texture(placeholder_tex) }
     }
 }
 
@@ -190,7 +190,7 @@ pub(crate) struct TerrainCache {
 impl TerrainCache {
     /// Build the per-source cache, its DEM textures made through `account`. Created in `set_terrain_source`.
     pub(crate) fn new(
-        account: vermeer_gpu::Account,
+        account: munch_gpu::Account,
         queue: crate::upload::UploadQueue,
         budget_bytes: usize,
         halo_px: u32,

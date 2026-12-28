@@ -34,7 +34,7 @@ pub fn start() {
     console_error_panic_hook::set_once();
     // The work model's table, run on this worker's one thread: what the map's Run programs compile on. Before
     // anything posts.
-    vermeer_work_browser::connect();
+    munch_work_browser::connect();
     // `console_log` would be nicer, but `log` → console isn't wired here yet;
     // wgpu's own errors already surface via the panic hook + GPU validation.
 }
@@ -154,7 +154,7 @@ impl TurboMap {
             bearing_deg: 0.0,
         };
         // The device's timeline: one a device, made here where the device is opened; the map is drawn on it.
-        let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue), vermeer_gpu::DeviceFacts::measured(&device.adapter_info()));
+        let timeline = munch_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue), munch_gpu::DeviceFacts::measured(&device.adapter_info()));
         let engine = TurbomapEngine::new(
             timeline,
             turbomap_core::upload::UploadQueue::new(queue.get_timestamp_period()),

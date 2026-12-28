@@ -16,8 +16,8 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-vermeer-work-executor.workspace = true
-vermeer-gpu.workspace = true
+munch-work-executor.workspace = true
+munch-gpu.workspace = true
 turbomap-core = { path = "../turbomap-core" }
 # The app authors content as Scene IR (plan P6.2) — see `styles.rs` and
 # `SceneState::scene` in `app.rs`.

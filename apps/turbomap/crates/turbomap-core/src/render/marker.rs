@@ -32,14 +32,14 @@ pub(crate) struct PreparedMarkers {
     /// their ground slot are drawn by Run, the host's track (an overlay, above icons and text) by the frame pass until
     /// the overlays move to Run.
     pub(crate) globals: Vec<u8>,
-    pub(crate) instances: vermeer_passes::run::Memory,
+    pub(crate) instances: munch_passes::run::Memory,
 }
 
 pub(crate) struct MarkerPipeline {
     instance_buffer: wgpu::Buffer,
-    instances: vermeer_passes::run::Memory,
+    instances: munch_passes::run::Memory,
     instance_capacity: u64,
-    account: vermeer_gpu::Account,
+    account: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
 }
 
@@ -47,18 +47,18 @@ pub(crate) struct MarkerPipeline {
 const _: () = assert!(std::mem::size_of::<MarkerInstance>() == 8 * 4);
 
 /// A buffer for `capacity` markers, made through `account`, read as storage by Run's marker program.
-fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+fn instance_storage(account: &munch_gpu::Account, capacity: u64) -> (wgpu::Buffer, munch_passes::run::Memory) {
     let owned = account.buffer(&wgpu::BufferDescriptor {
         label: Some("turbomap-marker-instance"),
         size: capacity * std::mem::size_of::<MarkerInstance>() as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+    (wgpu::Buffer::clone(&owned), munch_passes::run::Memory::buffer(owned))
 }
 
 impl MarkerPipeline {
-    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(account: munch_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         let instance_capacity = 256u64;
         let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
         Self { instance_buffer, instances, instance_capacity, account, queue }

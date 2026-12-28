@@ -15,7 +15,7 @@ workspace = true
 gpu-tests = []
 
 [dependencies]
-vermeer-gpu.workspace = true
+munch-gpu.workspace = true
 turbomap-core = { path = "../turbomap-core" }
 turbomap-engine = { path = "../turbomap-engine" }
 turbomap-golden = { path = "../turbomap-golden" }
@@ -27,4 +27,4 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-vermeer-work-executor.workspace = true
+munch-work-executor.workspace = true

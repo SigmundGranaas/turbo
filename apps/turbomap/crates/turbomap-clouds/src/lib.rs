@@ -8,7 +8,7 @@
 //!
 //! The public surface is [`CloudScene`]: create it once, [`upload`] radar
 //! frames into its two slots, make its [`programs`] into a Run (munch's
-//! `vermeer-passes`), then draw it into a Run frame with the desired time /
+//! `munch-passes`), then draw it into a Run frame with the desired time /
 //! crossfade: [`overlay`] over the live map, or [`picture`] for the demo's
 //! diagnostic look. Fullscreen draws with no depth, so it lays over any frame.
 //!
@@ -277,10 +277,10 @@ const IDENTITY4: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-use vermeer_passes::plan::Res;
-use vermeer_passes::program::DrawProgram;
-use vermeer_passes::run::{Attach, Bind, DrawCall, Frame, Memory};
-use vermeer_passes::Refused;
+use munch_passes::plan::Res;
+use munch_passes::program::DrawProgram;
+use munch_passes::run::{Attach, Bind, DrawCall, Frame, Memory};
+use munch_passes::Refused;
 
 /// Side of the tileable noise volume, in texels.
 const NOISE_N: u32 = 64;
@@ -314,7 +314,7 @@ pub struct CloudScene {
 impl CloudScene {
     /// The scene for radar grids of `data_w` x `data_h`, its memory made through `account`: the two data textures
     /// are refilled per frame via [`CloudScene::upload`]; the noise is generated and written once here.
-    pub fn new(account: &vermeer_gpu::Account, queue: &dyn QueueWrites, data_w: u32, data_h: u32) -> Self {
+    pub fn new(account: &munch_gpu::Account, queue: &dyn QueueWrites, data_w: u32, data_h: u32) -> Self {
         let data = |label: &str| {
             let owned = account.texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -356,7 +356,7 @@ impl CloudScene {
     /// **The scene's programs** for a frame drawn into `target` (its format) at `samples` a pixel, in the order of
     /// [`MARCH`], [`MARCH_OVER`], [`UPSCALE`], [`BASEMAP`]: a host makes them into its Run's and keeps where they start.
     pub fn programs(target: wgpu::TextureFormat, samples: u32) -> Result<Vec<DrawProgram>, Refused> {
-        let name = vermeer_passes::program::target_name(target)
+        let name = munch_passes::program::target_name(target)
             .unwrap_or_else(|| panic!("the clouds draw into a format a draw program draws into, not {target:?}"));
         let manifest = |program: &str, samples: u32, over: bool| {
             let blend = if over { r#","blend":"over""# } else { "" };

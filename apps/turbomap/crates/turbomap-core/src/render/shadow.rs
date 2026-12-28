@@ -37,16 +37,16 @@ pub(crate) const HEIGHT_DIM: usize = 256;
 pub(crate) struct ShadowMap {
     texture: wgpu::Texture,
     /// The heightfield as Run memory: what Run's ambient-occlusion bake reads by texel.
-    pub(crate) height: vermeer_passes::run::Memory,
+    pub(crate) height: munch_passes::run::Memory,
     /// World-locked ambient-occlusion field (same grid + extent as the
     /// heightfield), as Run memory: baked by Run (`run_passes`), sampled by the
     /// terrain shader.
-    pub(crate) ao: vermeer_passes::run::Memory,
+    pub(crate) ao: munch_passes::run::Memory,
     queue: crate::upload::UploadQueue,
 }
 
 impl ShadowMap {
-    pub(crate) fn new(account: &vermeer_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(account: &munch_gpu::Account, queue: &crate::upload::UploadQueue) -> Self {
         let texture = account.texture(&wgpu::TextureDescriptor {
             label: Some("turbomap-shadow-heightfield"),
             size: wgpu::Extent3d {
@@ -100,8 +100,8 @@ impl ShadowMap {
         );
         Self {
             texture: wgpu::Texture::clone(&texture),
-            height: vermeer_passes::run::Memory::texture(texture),
-            ao: vermeer_passes::run::Memory::texture(ao_texture),
+            height: munch_passes::run::Memory::texture(texture),
+            ao: munch_passes::run::Memory::texture(ao_texture),
             queue: queue.clone(),
         }
     }

@@ -27,7 +27,7 @@ use winit::window::Window;
 /// …).
 pub struct GpuContext {
     /// The device's timeline: one a device, made where the device is opened, and what the map is drawn on.
-    pub timeline: vermeer_gpu::Timeline,
+    pub timeline: munch_gpu::Timeline,
     /// Held so the adapter + surfaces it created stay valid.
     /// Otherwise unused after construction.
     #[allow(dead_code)]
@@ -96,7 +96,7 @@ impl GpuContext {
             .find(|f| f.is_srgb())
             .unwrap_or(caps.formats[0]);
         let alpha_mode = caps.alpha_modes[0];
-        let timeline = { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
+        let timeline = { let facts = munch_gpu::DeviceFacts::measured(&device.adapter_info()); munch_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
 
         Self {
             instance,

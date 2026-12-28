@@ -57,14 +57,14 @@ struct Instance {
 pub(crate) struct PreparedHillshade {
     pub(crate) camera: Vec<u8>,
     pub(crate) globals: Vec<u8>,
-    pub(crate) tiles: vermeer_passes::run::Memory,
-    pub(crate) dems: Vec<vermeer_passes::run::Memory>,
+    pub(crate) tiles: munch_passes::run::Memory,
+    pub(crate) dems: Vec<munch_passes::run::Memory>,
 }
 
 pub(crate) struct HillshadePipeline {
     /// The frame's tile placements: written each frame, read by Run's hillshade program.
     instance_buffer: wgpu::Buffer,
-    instances: vermeer_passes::run::Memory,
+    instances: munch_passes::run::Memory,
     instance_capacity: u64,
     /// DEM tile halo in source pixels. Used to compute `halo_uv` so
     /// the vertex shader can map the displayed 256² geography to the
@@ -72,24 +72,24 @@ pub(crate) struct HillshadePipeline {
     /// ring available for gradient sampling without ClampToEdge
     /// seams.
     halo_px: u32,
-    account: vermeer_gpu::Account,
+    account: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
 }
 
 /// A storage buffer for `capacity` tile placements, made through `account`, and the same as Run memory.
-fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+fn instance_storage(account: &munch_gpu::Account, capacity: u64) -> (wgpu::Buffer, munch_passes::run::Memory) {
     let owned = account.buffer(&wgpu::BufferDescriptor {
         label: Some("turbomap-hillshade-tiles"),
         size: capacity * std::mem::size_of::<Instance>() as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+    (wgpu::Buffer::clone(&owned), munch_passes::run::Memory::buffer(owned))
 }
 
 impl HillshadePipeline {
     /// The hillshade layer's state: its tile placements, written each frame through `account`'s buffer.
-    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue, halo_px: u32) -> Self {
+    pub(crate) fn new(account: munch_gpu::Account, queue: crate::upload::UploadQueue, halo_px: u32) -> Self {
         let instance_capacity = 256u64;
         let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
         Self { instance_buffer, instances, instance_capacity, halo_px, account, queue }
@@ -142,7 +142,7 @@ impl HillshadePipeline {
         // Per-tile alpha is a smoothstep from the tile's own ingest age
         // so late arrivals fade in independently rather than snapping.
         let mut instances: Vec<Instance> = Vec::new();
-        let mut dems: Vec<vermeer_passes::run::Memory> = Vec::new();
+        let mut dems: Vec<munch_passes::run::Memory> = Vec::new();
         for tile in scene.visible_tiles() {
             if let Some(age) = terrain.age_secs(tile) {
                 let dem = terrain

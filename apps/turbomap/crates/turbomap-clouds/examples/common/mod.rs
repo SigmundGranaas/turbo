@@ -3,7 +3,7 @@
 use image::RgbaImage;
 use turbomap_clouds::{CloudParams, CloudScene};
 use turbomap_golden::gpu;
-use vermeer_passes::run::{Frame, Pool, Programs};
+use munch_passes::run::{Frame, Pool, Programs};
 
 /// The clouds' programs made for the headless target, and the memory its frames draw with.
 pub struct Painter {
@@ -26,7 +26,7 @@ impl Painter {
         let picture = scene.picture(&mut frame, 0, target, params).unwrap_or_else(|e| panic!("{e}"));
         let back = frame.readback(picture).unwrap_or_else(|e| panic!("{e}"));
         let ran = frame.run(&mut self.pool, &[back]).unwrap_or_else(|e| panic!("{e}"));
-        assert!(matches!(ran.ticket().wait(), vermeer_gpu::Outcome::Done), "the cloud picture did not finish");
+        assert!(matches!(ran.ticket().wait(), munch_gpu::Outcome::Done), "the cloud picture did not finish");
         let bytes = ran.bytes(back).unwrap_or_else(|e| panic!("{e}")).expect("the picture was read back");
         RgbaImage::from_raw(width, height, bytes).expect("a picture's bytes are its pixels")
     }

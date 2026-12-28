@@ -21,7 +21,7 @@
 // The library a host loads (Android's, iOS's) carries the process's executor, which the map's Run programs compile on.
 // A host loads no other library that carries one.
 #[cfg(not(target_arch = "wasm32"))]
-vermeer_work_executor::carry!();
+munch_work_executor::carry!();
 
 use std::sync::Mutex;
 use std::time::Duration;

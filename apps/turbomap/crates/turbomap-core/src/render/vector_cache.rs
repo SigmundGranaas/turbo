@@ -14,8 +14,8 @@ use crate::{
 
 pub(crate) struct VectorEntry {
     /// The tile's mesh as Run memory: its vertices (nine words each) and its index list, read by Run's vector program.
-    pub vertices: vermeer_passes::run::Memory,
-    pub indices: vermeer_passes::run::Memory,
+    pub vertices: munch_passes::run::Memory,
+    pub indices: munch_passes::run::Memory,
     pub index_count: u32,
     pub labels: Vec<LabelRequest>,
     pub icons: Vec<IconRequest>,
@@ -37,11 +37,11 @@ pub(crate) struct VectorMeshCache {
     bytes_used: usize,
     budget_bytes: usize,
     /// What the tiles' meshes are made through and charged to: a cache's memory.
-    account: vermeer_gpu::Account,
+    account: munch_gpu::Account,
 }
 
 impl VectorMeshCache {
-    pub(crate) fn new(account: vermeer_gpu::Account, budget_bytes: usize) -> Self {
+    pub(crate) fn new(account: munch_gpu::Account, budget_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
             lru: VecDeque::new(),
@@ -200,12 +200,12 @@ impl VectorMeshCache {
 /// count, and its bytes. wgpu rejects zero-sized buffers, so an empty mesh gets 4-byte placeholders and an index count
 /// of 0 (its tile draws nothing).
 fn make_mesh_buffers(
-    account: &vermeer_gpu::Account,
+    account: &munch_gpu::Account,
     mesh: &Mesh,
     label: &str,
-) -> (vermeer_passes::run::Memory, vermeer_passes::run::Memory, u32, usize) {
+) -> (munch_passes::run::Memory, munch_passes::run::Memory, u32, usize) {
     let storage = |contents: &[u8]| {
-        vermeer_passes::run::Memory::buffer(account.buffer_init(&wgpu::util::BufferInitDescriptor {
+        munch_passes::run::Memory::buffer(account.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
             contents,
             usage: wgpu::BufferUsages::STORAGE,

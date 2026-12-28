@@ -1,4 +1,4 @@
-//! **The frame's passes on Run** (munch's `vermeer-passes`): the part of the frame that has moved off the hand-built
+//! **The frame's passes on Run** (munch's `munch-passes`): the part of the frame that has moved off the hand-built
 //! wgpu passes. So far the start of the frame: the multisampled colour target cleared to the frame's background, the
 //! analytic sky drawn on it, and the sea-grey floor below the terrain (which clears the depth target and writes it),
 //! before the frame pass draws over them. The rest moves pass by pass, the goldens
@@ -9,8 +9,8 @@
 
 use std::collections::HashMap;
 
-use vermeer_passes::program::DrawProgram;
-use vermeer_passes::run::{Attach, Bind, DrawCall, Frame, Made, Memory, Pool, Programs, Sent};
+use munch_passes::program::DrawProgram;
+use munch_passes::run::{Attach, Bind, DrawCall, Frame, Made, Memory, Pool, Programs, Sent};
 
 use super::ao::AoParams;
 use super::floor::FloorGlobals;
@@ -66,7 +66,7 @@ pub(crate) struct RunPasses {
 
 impl RunPasses {
     /// Run's programs for a frame of `format` (the surface's), drawn at `samples` a pixel, on `timeline`.
-    pub(crate) fn new(timeline: &vermeer_gpu::Timeline, format: wgpu::TextureFormat, samples: u32) -> Result<Self, MapError> {
+    pub(crate) fn new(timeline: &munch_gpu::Timeline, format: wgpu::TextureFormat, samples: u32) -> Result<Self, MapError> {
         let target = manifest_format(format)?;
         let program = |name: &str, wgsl: &str, vertex: &str, fragment: &str, depth: &str| {
             let manifest = format!(r#"{{"name":"{name}","vertex":"{vertex}","fragment":"{fragment}","targets":["{target}"],"samples":{samples}{depth}}}"#);
@@ -178,7 +178,7 @@ impl RunPasses {
     }
 
     /// `frame` run as its made shape, for `wanted`: made the first time a shape comes.
-    fn run(&mut self, frame: Frame, wanted: &[vermeer_passes::plan::Res]) -> Result<(), RenderError> {
+    fn run(&mut self, frame: Frame, wanted: &[munch_passes::plan::Res]) -> Result<(), RenderError> {
         let shaped = frame.shaped(wanted).map_err(RenderError::run)?;
         let shape = shaped.shape();
         let (unplanned, run) = shaped.into_parts();
@@ -219,7 +219,7 @@ pub(crate) fn manifest_format(format: wgpu::TextureFormat) -> Result<&'static st
     use wgpu::TextureFormat as F;
     match format {
         F::Rgba8UnormSrgb | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Bgra8Unorm | F::Rgba16Float => {
-            Ok(vermeer_passes::program::target_name(format).unwrap_or_else(|| panic!("Run draws into every surface format; not {format:?}")))
+            Ok(munch_passes::program::target_name(format).unwrap_or_else(|| panic!("Run draws into every surface format; not {format:?}")))
         }
         other => Err(MapError::Run(format!("a map draws into an 8-bit sRGB surface or a 16-bit float one, not {other:?}"))),
     }
@@ -265,9 +265,9 @@ pub(crate) struct Fields<'a> {
 
 /// The ground's targets as the frame draws on: the colour's latest result, and the depth's once a draw has cleared it.
 pub(crate) struct Targets {
-    colour: vermeer_passes::plan::Res,
-    depth_held: vermeer_passes::plan::Res,
-    depth: Option<vermeer_passes::plan::Res>,
+    colour: munch_passes::plan::Res,
+    depth_held: munch_passes::plan::Res,
+    depth: Option<munch_passes::plan::Res>,
 }
 
 impl Targets {

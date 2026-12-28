@@ -19,7 +19,7 @@
 //! `--dem-url`/`--basemap-url` default to the prod tileserver + Kartverket.
 
 // This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
-vermeer_work_executor::carry!();
+munch_work_executor::carry!();
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -822,7 +822,7 @@ fn main() {
         view_formats: &[],
     });
 
-    let timeline = vermeer_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue), vermeer_gpu::DeviceFacts::measured(&device.adapter_info()));
+    let timeline = munch_gpu::Timeline::new(wgpu::Device::clone(&device), wgpu::Queue::clone(&queue), munch_gpu::DeviceFacts::measured(&device.adapter_info()));
 
     let mut map = Map::new(
         timeline,

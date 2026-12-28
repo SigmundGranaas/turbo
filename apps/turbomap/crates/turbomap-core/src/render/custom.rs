@@ -80,7 +80,7 @@ pub trait CustomLayer: MaybeSend {
 
     /// The draw programs it draws with, made for `init`: numbered from 0 in the order given, as
     /// [`CustomDraw::draw`] names them.
-    fn programs(&self, init: &CustomLayerInit) -> Vec<vermeer_passes::program::DrawProgram>;
+    fn programs(&self, init: &CustomLayerInit) -> Vec<munch_passes::program::DrawProgram>;
 
     /// Per-frame CPU work: what its draws will carry, animation state.
     fn prepare(&mut self, ctx: &CustomFrameCtx);
@@ -91,9 +91,9 @@ pub trait CustomLayer: MaybeSend {
 }
 
 pub use super::run_passes::CustomDraw;
-/// What a custom layer's programs and draws are made of (Run, munch's `vermeer-passes`).
-pub use vermeer_passes::program::DrawProgram;
-pub use vermeer_passes::run::{Bind, DrawCall};
+/// What a custom layer's programs and draws are made of (Run, munch's `munch-passes`).
+pub use munch_passes::program::DrawProgram;
+pub use munch_passes::run::{Bind, DrawCall};
 
 impl CustomLayerInit {
     /// **A draw program's manifest for this frame**: `vertex` and `fragment` entry points, drawing into the frame's

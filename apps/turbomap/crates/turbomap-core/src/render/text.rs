@@ -70,12 +70,12 @@ pub(crate) struct PreparedText {
 pub(crate) struct TextPipeline {
     /// The frame's glyph instances, eighteen words each, written for Run's text program (`text_shader.wgsl`).
     instance_buffer: wgpu::Buffer,
-    instances: vermeer_passes::run::Memory,
+    instances: munch_passes::run::Memory,
     instance_capacity: u64,
     /// The glyph atlas: written as glyphs are placed, read by Run as `atlas_memory`.
     atlas_texture: wgpu::Texture,
-    atlas_memory: vermeer_passes::run::Memory,
-    account: vermeer_gpu::Account,
+    atlas_memory: munch_passes::run::Memory,
+    account: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
     atlas: FontAtlas,
     /// Anchor-relative laid-out glyphs, keyed by (text, font_size). Avoids
@@ -107,18 +107,18 @@ pub(crate) struct TextPipeline {
 const _: () = assert!(std::mem::size_of::<TextInstance>() == 18 * 4);
 
 /// A buffer for `capacity` glyphs, made through `account`, read as storage by Run's text program.
-fn instance_storage(account: &vermeer_gpu::Account, capacity: u64) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+fn instance_storage(account: &munch_gpu::Account, capacity: u64) -> (wgpu::Buffer, munch_passes::run::Memory) {
     let owned = account.buffer(&wgpu::BufferDescriptor {
         label: Some("turbomap-text-instance"),
         size: capacity * std::mem::size_of::<TextInstance>() as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+    (wgpu::Buffer::clone(&owned), munch_passes::run::Memory::buffer(owned))
 }
 
 impl TextPipeline {
-    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(account: munch_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         let instance_capacity = 4096u64;
         let (instance_buffer, instances) = instance_storage(&account, instance_capacity);
         let owned = account.texture(&wgpu::TextureDescriptor {
@@ -141,7 +141,7 @@ impl TextPipeline {
             instances,
             instance_capacity,
             atlas_texture,
-            atlas_memory: vermeer_passes::run::Memory::texture(owned),
+            atlas_memory: munch_passes::run::Memory::texture(owned),
             account,
             queue,
             atlas: FontAtlas::new(),

@@ -7,7 +7,7 @@ use crate::tile::TileId;
 
 pub(crate) struct CacheEntry {
     /// The tile's texture as Run memory (every mip level): what Run's draws read it as.
-    pub memory: vermeer_passes::run::Memory,
+    pub memory: munch_passes::run::Memory,
     pub bytes: usize,
     pub created_at: Instant,
     /// The tile's texture upload (every mip level; tickets are handed over
@@ -22,7 +22,7 @@ pub(crate) struct TextureCache {
     bytes_used: usize,
     budget_bytes: usize,
     /// What the tiles' textures are made through and charged to: a cache's memory, given back on demand.
-    account: vermeer_gpu::Account,
+    account: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
     /// Texture format used for every entry. Raster basemaps want sRGB
     /// (so colours decode for display); overlays that carry *data*, not
@@ -46,7 +46,7 @@ pub(crate) struct TextureCache {
 
 impl TextureCache {
     pub(crate) fn new(
-        account: vermeer_gpu::Account,
+        account: munch_gpu::Account,
         queue: crate::upload::UploadQueue,
         budget_bytes: usize,
         format: wgpu::TextureFormat,
@@ -213,7 +213,7 @@ impl TextureCache {
         self.entries.insert(
             id,
             CacheEntry {
-                memory: vermeer_passes::run::Memory::texture(texture),
+                memory: munch_passes::run::Memory::texture(texture),
                 bytes,
                 created_at: Instant::now(),
                 uploaded: uploaded.expect("a mip chain has at least its base level"),
@@ -372,7 +372,7 @@ mod tests {
                 .expect("device");
         let uploads = crate::upload::UploadQueue::new(1.0);
         let mut cache = TextureCache::new(
-            vermeer_gpu::memory(&device).account("tiles", vermeer_gpu::Hold::Kept),
+            munch_gpu::memory(&device).account("tiles", munch_gpu::Hold::Kept),
             uploads.clone(),
             64 << 20,
             wgpu::TextureFormat::Rgba8Unorm,

@@ -15,7 +15,7 @@ pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSr
 
 pub struct GpuContext {
     /// The device's timeline: one a device, made where the device is opened, and what the map is drawn on.
-    pub timeline: vermeer_gpu::Timeline,
+    pub timeline: munch_gpu::Timeline,
     pub device: Arc<wgpu::Device>,
     pub queue: Arc<wgpu::Queue>,
     pub adapter_name: String,
@@ -62,7 +62,7 @@ pub fn headless() -> Option<GpuContext> {
         trace: wgpu::Trace::Off,
     }))
     .ok()?;
-    let timeline = { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
+    let timeline = { let facts = munch_gpu::DeviceFacts::measured(&device.adapter_info()); munch_gpu::Timeline::new(device.clone(), queue.clone(), facts) };
 
     Some(GpuContext {
         timeline,

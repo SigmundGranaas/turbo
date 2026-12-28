@@ -12,14 +12,14 @@ use super::{DEPTH_FORMAT, MSAA_SAMPLES};
 
 /// Multisampled colour + depth attachments, sized to the surface.
 pub(crate) struct FrameTargets {
-    /// The device memory the colour target is charged to (`vermeer_gpu`).
-    account: vermeer_gpu::Account,
+    /// The device memory the colour target is charged to (`munch_gpu`).
+    account: munch_gpu::Account,
     /// Multisampled colour target: cleared and drawn into by Run's frame, then resolved to the frame's target view
     /// (at the end of Run's frame). Same format as the surface so the resolve is valid.
-    color: vermeer_passes::run::Memory,
+    color: munch_passes::run::Memory,
     /// Depth attachment so the back of a 3D mountain doesn't overdraw the
     /// front: cleared and written by the first of Run's draws on it.
-    depth: vermeer_passes::run::Memory,
+    depth: munch_passes::run::Memory,
     /// The surface format the colour attachment was built with.
     format: wgpu::TextureFormat,
     /// The size all attachments were built for; resize is a no-op until the
@@ -29,7 +29,7 @@ pub(crate) struct FrameTargets {
 
 impl FrameTargets {
     pub(crate) fn new(
-        account: vermeer_gpu::Account,
+        account: munch_gpu::Account,
         size: (u32, u32),
         format: wgpu::TextureFormat,
     ) -> Self {
@@ -57,17 +57,17 @@ impl FrameTargets {
     }
 
     /// The multisampled colour target as Run memory: what Run's passes clear and draw into.
-    pub(crate) fn color(&self) -> &vermeer_passes::run::Memory {
+    pub(crate) fn color(&self) -> &munch_passes::run::Memory {
         &self.color
     }
 
     /// The multisampled depth target as Run memory: what Run's floor clears and writes.
-    pub(crate) fn depth(&self) -> &vermeer_passes::run::Memory {
+    pub(crate) fn depth(&self) -> &munch_passes::run::Memory {
         &self.depth
     }
 }
 
-fn create_depth(account: &vermeer_gpu::Account, size: (u32, u32)) -> vermeer_passes::run::Memory {
+fn create_depth(account: &munch_gpu::Account, size: (u32, u32)) -> munch_passes::run::Memory {
     let texture = account.texture(&wgpu::TextureDescriptor {
         label: Some("turbomap-depth"),
         size: wgpu::Extent3d {
@@ -82,17 +82,17 @@ fn create_depth(account: &vermeer_gpu::Account, size: (u32, u32)) -> vermeer_pas
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    vermeer_passes::run::Memory::texture(texture)
+    munch_passes::run::Memory::texture(texture)
 }
 
 /// Build the multisampled colour Run's frame draws into, before resolving to
 /// the host's (surface-format) target, made through `account` as Run memory. Re-created on resize; its format must
 /// match the surface so the resolve is valid.
 fn create_msaa_color(
-    account: &vermeer_gpu::Account,
+    account: &munch_gpu::Account,
     size: (u32, u32),
     format: wgpu::TextureFormat,
-) -> vermeer_passes::run::Memory {
+) -> munch_passes::run::Memory {
     let texture = account.texture(&wgpu::TextureDescriptor {
         label: Some("turbomap-msaa-color"),
         size: wgpu::Extent3d {
@@ -107,5 +107,5 @@ fn create_msaa_color(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    vermeer_passes::run::Memory::texture(texture)
+    munch_passes::run::Memory::texture(texture)
 }

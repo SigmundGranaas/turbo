@@ -16,7 +16,7 @@
 //! Run: `cargo run -p turbomap-clouds --example render_clouds [OUT_DIR]`
 
 // This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
-vermeer_work_executor::carry!();
+munch_work_executor::carry!();
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -54,7 +54,7 @@ fn main() {
         storm.height
     );
 
-    let account = gpu.timeline.memory().account("clouds", vermeer_gpu::Hold::Shown);
+    let account = gpu.timeline.memory().account("clouds", munch_gpu::Hold::Shown);
     let scene = CloudScene::new(&account, &gpu.queue, storm.width, storm.height);
     let mut painter = common::Painter::new(&gpu);
 

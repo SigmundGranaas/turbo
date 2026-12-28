@@ -2199,9 +2199,95 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
+name = "munch-blocks-wire"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+
+[[package]]
+name = "munch-color"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+
+[[package]]
+name = "munch-gpu"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+dependencies = [
+ "ash",
+ "libc",
+ "munch-trace",
+ "munch-work",
+ "objc2-metal 0.3.2",
+ "profiling",
+ "tracing-core",
+ "wgpu",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "munch-passes"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+dependencies = [
+ "munch-blocks-wire",
+ "munch-color",
+ "munch-gpu",
+ "munch-work",
+ "naga",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.18",
+ "wgpu",
+]
+
+[[package]]
+name = "munch-trace"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "munch-work"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+
+[[package]]
+name = "munch-work-browser"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+dependencies = [
+ "js-sys",
+ "munch-work",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "munch-work-executor"
+version = "0.1.0"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
+dependencies = [
+ "block2 0.6.2",
+ "crossbeam-deque",
+ "crossbeam-utils",
+ "libc",
+ "loom",
+ "munch-trace",
+ "munch-work",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "naga"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -4154,6 +4240,8 @@ dependencies = [
  "env_logger",
  "image",
  "log",
+ "munch-gpu",
+ "munch-work-executor",
  "pollster",
  "rayon",
  "reqwest",
@@ -4164,8 +4252,6 @@ dependencies = [
  "turbomap-scene",
  "turbomap-style-maplibre",
  "turbomap-tiles-http",
- "vermeer-gpu",
- "vermeer-work-executor",
  "wgpu",
  "winit",
 ]
@@ -4179,11 +4265,11 @@ dependencies = [
  "glam",
  "image",
  "log",
+ "munch-gpu",
+ "munch-passes",
+ "munch-work-executor",
  "pollster",
  "turbomap-golden",
- "vermeer-gpu",
- "vermeer-passes",
- "vermeer-work-executor",
  "wgpu",
 ]
 
@@ -4197,6 +4283,10 @@ dependencies = [
  "half",
  "log",
  "lyon",
+ "munch-color",
+ "munch-gpu",
+ "munch-passes",
+ "munch-work-executor",
  "pollster",
  "rustybuzz",
  "thiserror 1.0.69",
@@ -4204,10 +4294,6 @@ dependencies = [
  "turbomap-mvt",
  "turbomap-world",
  "unicode-bidi",
- "vermeer-color",
- "vermeer-gpu",
- "vermeer-passes",
- "vermeer-work-executor",
  "web-time",
  "wgpu",
 ]
@@ -4221,6 +4307,8 @@ dependencies = [
  "crossbeam-channel",
  "image",
  "log",
+ "munch-gpu",
+ "munch-work-executor",
  "serde_json",
  "tempfile",
  "turbomap-core",
@@ -4229,8 +4317,6 @@ dependencies = [
  "turbomap-scene",
  "turbomap-tiles-pmtiles",
  "turbomap-world",
- "vermeer-gpu",
- "vermeer-work-executor",
  "web-time",
  "wgpu",
 ]
@@ -4244,6 +4330,8 @@ dependencies = [
  "image",
  "jni 0.21.1",
  "log",
+ "munch-gpu",
+ "munch-work-executor",
  "ndk",
  "pollster",
  "raw-window-handle",
@@ -4254,8 +4342,6 @@ dependencies = [
  "turbomap-scene",
  "turbomap-world",
  "uniffi",
- "vermeer-gpu",
- "vermeer-work-executor",
  "wgpu",
 ]
 
@@ -4265,13 +4351,13 @@ version = "0.1.0"
 dependencies = [
  "image",
  "log",
+ "munch-gpu",
+ "munch-work-executor",
  "pollster",
  "serde",
  "serde_json",
  "turbomap-core",
  "turbomap-scene",
- "vermeer-gpu",
- "vermeer-work-executor",
  "wgpu",
 ]
 
@@ -4299,6 +4385,8 @@ version = "0.1.0"
 dependencies = [
  "image",
  "log",
+ "munch-gpu",
+ "munch-work-executor",
  "serde",
  "serde_json",
  "turbomap-core",
@@ -4306,8 +4394,6 @@ dependencies = [
  "turbomap-golden",
  "turbomap-mvt",
  "turbomap-scene",
- "vermeer-gpu",
- "vermeer-work-executor",
 ]
 
 [[package]]
@@ -4364,13 +4450,13 @@ dependencies = [
  "console_error_panic_hook",
  "js-sys",
  "log",
+ "munch-gpu",
+ "munch-work-browser",
  "serde_json",
  "turbomap-core",
  "turbomap-engine",
  "turbomap-scene",
  "turbomap-world",
- "vermeer-gpu",
- "vermeer-work-browser",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4642,92 +4728,6 @@ dependencies = [
  "glifo",
  "hashbrown 0.17.1",
  "vello_common",
-]
-
-[[package]]
-name = "vermeer-blocks-wire"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-
-[[package]]
-name = "vermeer-color"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-
-[[package]]
-name = "vermeer-gpu"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-dependencies = [
- "ash",
- "libc",
- "objc2-metal 0.3.2",
- "profiling",
- "tracing-core",
- "vermeer-trace",
- "vermeer-work",
- "wgpu",
- "windows",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vermeer-passes"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-dependencies = [
- "naga",
- "serde_json",
- "smallvec",
- "thiserror 2.0.18",
- "vermeer-blocks-wire",
- "vermeer-color",
- "vermeer-gpu",
- "vermeer-work",
- "wgpu",
-]
-
-[[package]]
-name = "vermeer-trace"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "vermeer-work"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-
-[[package]]
-name = "vermeer-work-browser"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-dependencies = [
- "js-sys",
- "vermeer-work",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "vermeer-work-executor"
-version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
-dependencies = [
- "block2 0.6.2",
- "crossbeam-deque",
- "crossbeam-utils",
- "libc",
- "loom",
- "objc2-core-foundation",
- "objc2-foundation 0.3.2",
- "vermeer-trace",
- "vermeer-work",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5125,7 +5125,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=07226163b26e9ccadde4219cb5cefe025ea1ccd2#07226163b26e9ccadde4219cb5cefe025ea1ccd2"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5#a2d94c9a764f21df9d2457f9cc5cbb8e5a3118e5"
 dependencies = [
  "android_system_properties",
  "arrayvec",

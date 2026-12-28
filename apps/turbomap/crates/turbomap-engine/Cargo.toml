@@ -23,7 +23,7 @@ default = ["image"]
 
 [dependencies]
 turbomap-core = { path = "../turbomap-core" }
-vermeer-gpu.workspace = true
+munch-gpu.workspace = true
 turbomap-world = { path = "../turbomap-world" }
 turbomap-scene = { path = "../turbomap-scene" }
 wgpu.workspace = true
@@ -47,7 +47,7 @@ turbomap-tiles-pmtiles = { path = "../turbomap-tiles-pmtiles" }
 crossbeam-channel.workspace = true
 
 [dev-dependencies]
-vermeer-work-executor.workspace = true
+munch-work-executor.workspace = true
 tempfile = "3"
 # The golden harness supplies a headless GPU context, the offscreen
 # readback, and deterministic synthetic tile sources for tests + the

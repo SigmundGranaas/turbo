@@ -17,7 +17,7 @@
 //! With no --scene it inspects a built-in raster+hillshade scene.
 
 // This binary draws maps on Run, whose programs compile as tasks of the process's executor: it carries one.
-vermeer_work_executor::carry!();
+munch_work_executor::carry!();
 
 use std::sync::Arc;
 

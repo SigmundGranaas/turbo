@@ -11,8 +11,8 @@ pub enum MapError {
     Run(String),
 }
 
-/// What a Run fault says to do (munch's `vermeer_passes::Action`), for a host deciding about an undrawn frame.
-pub use vermeer_passes::Action;
+/// What a Run fault says to do (munch's `munch_passes::Action`), for a host deciding about an undrawn frame.
+pub use munch_passes::Action;
 
 /// Why a frame was not drawn. The renderer reports it; the host decides
 /// what to do — a product's render loop may log and carry on, a test or an
@@ -32,10 +32,10 @@ pub enum RenderError {
     /// The host refused an essential upload (see `crate::upload`).
     #[error("{0}")]
     Upload(#[from] crate::upload::UploadRefused),
-    /// Run refused or could not run the frame's passes (munch's `vermeer-passes`): `action` is what its fault says to
+    /// Run refused or could not run the frame's passes (munch's `munch-passes`): `action` is what its fault says to
     /// do (a device lost is Fatal, memory short is Retry, a refused declaration the renderer's Bug).
     #[error("Run did not run the frame ({action:?}): {why}")]
-    Run { action: vermeer_passes::Action, why: String },
+    Run { action: munch_passes::Action, why: String },
     /// In a browser, the frame's programs are still compiling on the event loop: nothing was drawn, render again.
     #[error("the frame's programs are still compiling: nothing was drawn, render the frame again")]
     Compiling,
@@ -43,7 +43,7 @@ pub enum RenderError {
 
 impl RenderError {
     /// A Run fault, with what it says to do.
-    pub(crate) fn run(fault: impl Into<vermeer_passes::Fault>) -> Self {
+    pub(crate) fn run(fault: impl Into<munch_passes::Fault>) -> Self {
         let fault = fault.into();
         RenderError::Run { action: fault.action(), why: fault.to_string() }
     }

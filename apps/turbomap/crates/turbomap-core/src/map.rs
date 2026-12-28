@@ -622,11 +622,11 @@ struct Renderer {
 
 impl Renderer {
     fn new(
-        timeline: &vermeer_gpu::Timeline,
+        timeline: &munch_gpu::Timeline,
         surface_format: wgpu::TextureFormat,
         initial_size: (u32, u32),
     ) -> Result<Self, MapError> {
-        let account = timeline.memory().account("turbomap.frame", vermeer_gpu::Hold::Shown);
+        let account = timeline.memory().account("turbomap.frame", munch_gpu::Hold::Shown);
         Ok(Self {
             targets: FrameTargets::new(account, initial_size, surface_format),
             run: crate::render::run_passes::RunPasses::new(timeline, surface_format, crate::render::MSAA_SAMPLES)?,
@@ -1115,9 +1115,9 @@ impl CameraState {
 pub struct Map {
     /// The tiles' textures (raster and DEM caches) are made through this account and charged to it: a cache's memory,
     /// which the device's owner may ask back.
-    tiles: vermeer_gpu::Account,
+    tiles: munch_gpu::Account,
     /// The layers' per-frame storage (instances, tile blocks, the route mesh), read by Run's ground.
-    buffers: vermeer_gpu::Account,
+    buffers: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
     surface_format: wgpu::TextureFormat,
     viewport_px: (u32, u32),
@@ -1327,18 +1327,18 @@ impl Map {
     /// A map drawn on `timeline`, the device's timeline its host made (one a device, the host's: what it submits by
     /// and waits on).
     pub fn new(
-        timeline: vermeer_gpu::Timeline,
+        timeline: munch_gpu::Timeline,
         queue: crate::upload::UploadQueue,
         surface_format: wgpu::TextureFormat,
         initial_size: (u32, u32),
         initial_camera: Camera,
         options: MapOptions,
     ) -> Result<Self, MapError> {
-        let tiles = timeline.memory().account("turbomap.tiles", vermeer_gpu::Hold::Kept);
-        let buffers = timeline.memory().account("turbomap.buffers", vermeer_gpu::Hold::Shown);
+        let tiles = timeline.memory().account("turbomap.tiles", munch_gpu::Hold::Kept);
+        let buffers = timeline.memory().account("turbomap.buffers", munch_gpu::Hold::Shown);
         let renderer = Renderer::new(&timeline, surface_format, initial_size)?;
         // The shadow field's heights and the ambient-occlusion field: what drawing the relief takes.
-        let fields = timeline.memory().account("turbomap.fields", vermeer_gpu::Hold::Shown);
+        let fields = timeline.memory().account("turbomap.fields", munch_gpu::Hold::Shown);
         let shadow_map = ShadowMap::new(&fields, &queue);
         let ao = AoField::new();
         // The flat DEM a tile with none resident draws with.
@@ -3792,9 +3792,9 @@ impl Map {
         // sRGB-encoded pixels (the frame blends in linear light and is encoded on write); a float one, linear light.
         let adopted = self.buffers.adopt(target.clone(), 0);
         let target = if self.surface_format.is_srgb() {
-            vermeer_passes::run::Memory::encoded(adopted, vermeer_color::ColorState::srgb())
+            munch_passes::run::Memory::encoded(adopted, munch_color::ColorState::srgb())
         } else {
-            vermeer_passes::run::Memory::texture(adopted)
+            munch_passes::run::Memory::texture(adopted)
         };
         let encoded = Instant::now();
         run.start(targets.color(), targets.depth(), &target, start.clear, start.sky.as_ref(), start.floor.as_ref(), ao, start.ground, &fields, &mut custom)?;
@@ -4484,7 +4484,7 @@ pub struct PhaseTimings {
     /// Phase C — encoding Run's frame and handing it over: sky, then each
     /// layer's geometry, then icons, text, markers and clouds, then the
     /// resolve. (A frame's GPU time is Run's, by program:
-    /// `vermeer_passes::run::pass_times`.)
+    /// `munch_passes::run::pass_times`.)
     pub pass: Duration,
     /// The separate weather-cloud overlay pass. `Duration::ZERO` when clouds
     /// are disabled or absent.
@@ -4733,7 +4733,7 @@ mod render_error_tests {
                 .expect("device");
         let uploads = crate::upload::UploadQueue::new(queue.get_timestamp_period());
         let mut map = Map::new(
-            { let facts = vermeer_gpu::DeviceFacts::measured(&device.adapter_info()); vermeer_gpu::Timeline::new(device.clone(), queue.clone(), facts) },
+            { let facts = munch_gpu::DeviceFacts::measured(&device.adapter_info()); munch_gpu::Timeline::new(device.clone(), queue.clone(), facts) },
             uploads,
             wgpu::TextureFormat::Rgba8UnormSrgb,
             (64, 64),

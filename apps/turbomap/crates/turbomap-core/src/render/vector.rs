@@ -31,43 +31,43 @@ struct CameraUniform {
 /// indices) and draped on its DEM (`None`: the flat placeholder, no terrain under it).
 pub(crate) struct VectorDraw {
     pub(crate) slot: u32,
-    pub(crate) vertices: vermeer_passes::run::Memory,
-    pub(crate) indices: vermeer_passes::run::Memory,
+    pub(crate) vertices: munch_passes::run::Memory,
+    pub(crate) indices: munch_passes::run::Memory,
     pub(crate) index_count: u32,
-    pub(crate) dem: Option<vermeer_passes::run::Memory>,
+    pub(crate) dem: Option<munch_passes::run::Memory>,
 }
 
 /// Output of [`VectorPipeline::prepare`]: what Run's vector pass draws: the camera block, the tiles' blocks (written
 /// to `tiles` for this frame) and a call a tile that has geometry.
 pub(crate) struct PreparedVector {
     pub(crate) camera: Vec<u8>,
-    pub(crate) tiles: vermeer_passes::run::Memory,
+    pub(crate) tiles: munch_passes::run::Memory,
     pub(crate) draws: Vec<VectorDraw>,
 }
 
 pub(crate) struct VectorPipeline {
     /// The frame's tile blocks: written each frame, read by Run's vector program by slot.
     tiles_buffer: wgpu::Buffer,
-    tiles: vermeer_passes::run::Memory,
+    tiles: munch_passes::run::Memory,
     capacity: usize,
-    account: vermeer_gpu::Account,
+    account: munch_gpu::Account,
     queue: crate::upload::UploadQueue,
 }
 
 /// A storage buffer for `capacity` tile blocks, made through `account`, and the same as Run memory.
-fn tile_storage(account: &vermeer_gpu::Account, capacity: usize) -> (wgpu::Buffer, vermeer_passes::run::Memory) {
+fn tile_storage(account: &munch_gpu::Account, capacity: usize) -> (wgpu::Buffer, munch_passes::run::Memory) {
     let owned = account.buffer(&wgpu::BufferDescriptor {
         label: Some("turbomap-vector-tiles"),
         size: (capacity * TILE_STRIDE) as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    (wgpu::Buffer::clone(&owned), vermeer_passes::run::Memory::buffer(owned))
+    (wgpu::Buffer::clone(&owned), munch_passes::run::Memory::buffer(owned))
 }
 
 impl VectorPipeline {
     /// The vector layer's state: its tile blocks, written each frame through `account`'s buffer.
-    pub(crate) fn new(account: vermeer_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
+    pub(crate) fn new(account: munch_gpu::Account, queue: crate::upload::UploadQueue) -> Self {
         let capacity = 64;
         let (tiles_buffer, tiles) = tile_storage(&account, capacity);
         Self { tiles_buffer, tiles, capacity, account, queue }
