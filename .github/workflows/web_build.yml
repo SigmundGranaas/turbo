@@ -28,6 +28,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # The image's build clones munch with this key (`RUN --mount=type=ssh`), which stays out of the image.
+      - uses: ./.github/actions/munch-access
+        with:
+          key: ${{ secrets.MUNCH_DEPLOY_KEY }}
+
       - name: Lowercase owner
         id: owner
         run: echo "lc=$(echo ${{ github.repository_owner }} | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
@@ -49,6 +54,7 @@ jobs:
         with:
           context: apps
           file: apps/web/Dockerfile
+          ssh: default=/home/runner/.ssh/munch
           push: ${{ github.event_name != 'pull_request' }}
           tags: |
             ghcr.io/${{ steps.owner.outputs.lc }}/turbo-web:${{ github.sha }}

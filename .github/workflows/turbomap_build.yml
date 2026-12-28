@@ -31,6 +31,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/munch-access
+        with:
+          key: ${{ secrets.MUNCH_DEPLOY_KEY }}
+
       # turbomap-mvt compiles .proto at build time via prost-build.
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
@@ -98,6 +102,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/munch-access
+        with:
+          key: ${{ secrets.MUNCH_DEPLOY_KEY }}
+
       - name: Install protoc + Lavapipe (software Vulkan)
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler mesa-vulkan-drivers vulkan-tools
 
@@ -130,6 +138,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/munch-access
+        with:
+          key: ${{ secrets.MUNCH_DEPLOY_KEY }}
 
       - name: Install protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
