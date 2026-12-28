@@ -3,7 +3,8 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::{scene::Scene, tile::TileId};
+use crate::scene::Scene;
+use crate::tile::{PlacedTile, TileId};
 
 use super::{cache::TextureCache, terrain::TerrainCache};
 
@@ -494,11 +495,12 @@ impl RasterPipeline {
             let push_tile = |batches: &mut Vec<DrawBatch>,
                              terrain: &mut Option<&mut TerrainCache>,
                              texture: TileId,
-                             target: TileId,
+                             target: PlacedTile,
                              uv_origin: [f32; 2],
                              uv_size: f32,
                              alpha: f32| {
-                let (nw, _) = target.world_bounds();
+                let nw = target.north_west();
+                let target = target.tile;
                 let world_size = 1.0 / (1u64 << target.z) as f32;
                 let (dem_src, dem_uv_origin, dem_uv_size) =
                     resolve_dem_subuv(target, terrain.as_deref_mut(), halo_uv);
@@ -519,7 +521,7 @@ impl RasterPipeline {
                 );
             };
 
-            for ideal in scene.visible_tiles() {
+            for PlacedTile { tile: ideal, world } in scene.placed_tiles() {
                 let sources = resolve_cell(ideal, MAX_DOWN, &resident);
                 // Separate the (optional) coarse backdrop from the finer tiles.
                 let mut backdrop: Option<(TileId, TileId)> = None; // (ancestor, target)
@@ -570,7 +572,7 @@ impl RasterPipeline {
                             &mut batches,
                             &mut terrain,
                             ancestor,
-                            target,
+                            PlacedTile { tile: target, world },
                             [sub.origin.x as f32, sub.origin.y as f32],
                             sub.size as f32,
                             1.0,
@@ -583,7 +585,7 @@ impl RasterPipeline {
                     if a <= 0.0 {
                         continue;
                     }
-                    push_tile(&mut batches, &mut terrain, t, t, [0.0, 0.0], 1.0, a);
+                    push_tile(&mut batches, &mut terrain, t, PlacedTile { tile: t, world }, [0.0, 0.0], 1.0, a);
                 }
             }
 

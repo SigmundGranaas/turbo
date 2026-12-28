@@ -64,7 +64,7 @@ pub use sun::{atmosphere, solar_position, Atmosphere, SunPosition};
 pub use tessellate::{
     tessellate, IconRequest, InteractiveFeature, LabelRequest, Mesh, VectorVertex,
 };
-pub use tile::{SubUv, TileId};
+pub use tile::{PlacedTile, SubUv, TileId};
 // Streaming-plan attempt identity — re-exported so hosts don't need a direct
 // turbomap-world dependency to speak the plan boundary.
 pub use turbomap_world::RequestId;

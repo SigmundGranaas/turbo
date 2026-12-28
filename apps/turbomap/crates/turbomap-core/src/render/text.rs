@@ -18,6 +18,7 @@ use crate::{
     scene::Scene,
     tessellate::LabelRequest,
     text::{Aabb, FontAtlas, LayoutCache, ATLAS_SIZE},
+    tile::PlacedTile,
 };
 
 use super::vector_cache::VectorMeshCache;
@@ -207,9 +208,9 @@ impl TextPipeline {
         // require interior-mutability shenanigans on the cache.
         let world_centre = camera.center.to_world();
         let mut candidates: Vec<LabelRequest> = Vec::new();
-        for tile in scene.visible_tiles() {
+        for PlacedTile { tile, world } in scene.placed_within(crate::text::ANCHOR_REACH_PX) {
             if let Some(entry) = cache.get(tile) {
-                candidates.extend(entry.labels.iter().cloned());
+                candidates.extend(entry.labels.iter().map(|l| l.in_world(world)));
             }
         }
         // Placement priority: lowest sort-key first (MapLibre semantics —
@@ -237,8 +238,9 @@ impl TextPipeline {
             let screen = world_to_screen(&camera, label.world_pos, viewport_px);
             // Skip labels off-screen with a small margin so we don't pay to
             // lay out distant text.
-            if screen.0 < -200.0
-                || screen.0 > viewport_px.0 + 200.0
+            let reach = crate::text::ANCHOR_REACH_PX as f32;
+            if screen.0 < -reach
+                || screen.0 > viewport_px.0 + reach
                 || screen.1 < -50.0
                 || screen.1 > viewport_px.1 + 50.0
             {

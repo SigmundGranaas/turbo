@@ -6,7 +6,7 @@
 # `turbomap/` (the wgpu renderer compiled to WASM, a `file:` dep of the web app,
 # so the `web/ ↔ turbomap/` sibling layout must be preserved in the image).
 #
-#   docker build -f apps/web/Dockerfile -t turbo-web apps
+#   docker build --ssh default -f apps/web/Dockerfile -t turbo-web apps
 
 # ── Stage 1: turbomap-core/-engine → wasm-bindgen pkg ───────────────────────
 FROM rust:1.92-bookworm AS wasm
@@ -19,7 +19,11 @@ RUN apt-get update \
 WORKDIR /src
 COPY turbomap turbomap
 # Release build → wasm-opt'd, smaller .wasm. Outputs to crates/turbomap-web/pkg.
-RUN cd turbomap && ./crates/turbomap-web/build.sh --release
+# munch, which the renderer draws on, is private: cloned with the ssh key the build is handed, which is in no layer.
+RUN mkdir -p -m 700 ~/.ssh \
+ && echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >> ~/.ssh/known_hosts \
+ && git config --global url."ssh://git@github.com/SigmundGranaas/munch.git".insteadOf "https://github.com/SigmundGranaas/munch.git"
+RUN --mount=type=ssh cd turbomap && CARGO_NET_GIT_FETCH_WITH_CLI=true ./crates/turbomap-web/build.sh --release
 
 # ── Stage 2: React app (Vite) ───────────────────────────────────────────────
 FROM node:22-bookworm-slim AS web

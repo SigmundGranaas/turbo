@@ -1,0 +1,35 @@
+name: munch access
+description: >
+  Lets cargo clone SigmundGranaas/munch, the private repository turbomap draws on. Runs before anything that reads
+  apps/turbomap's manifests, rust-cache included.
+inputs:
+  key:
+    description: The private half of a read-only deploy key on munch (the secret MUNCH_DEPLOY_KEY).
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        KEY: ${{ inputs.key }}
+      run: |
+        if [ -z "$KEY" ]; then
+          echo "::error::The secret MUNCH_DEPLOY_KEY is not set, so munch (private) cannot be cloned. Add a read-only deploy key to SigmundGranaas/munch and its private half to this repository's Actions secrets. A pull request from a fork is given no secrets."
+          exit 1
+        fi
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+        (umask 077 && printf '%s\n' "$KEY" > ~/.ssh/munch)
+        # GitHub's published host key, under the name only munch is fetched by: no other clone changes.
+        echo 'github-munch ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >> ~/.ssh/known_hosts
+        cat >> ~/.ssh/config <<'CONFIG'
+        Host github-munch
+          HostName github.com
+          HostKeyAlias github-munch
+          User git
+          IdentityFile ~/.ssh/munch
+          IdentitiesOnly yes
+        CONFIG
+        chmod 600 ~/.ssh/config
+        git config --global url."ssh://git@github-munch/SigmundGranaas/munch.git".insteadOf "https://github.com/SigmundGranaas/munch.git"
+        # cargo's own git does not read ~/.ssh/config.
+        echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"

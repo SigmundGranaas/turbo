@@ -572,6 +572,15 @@ impl Aabb {
     }
 }
 
+/// How far outside the viewport a label's or an icon's anchor may lie and
+/// still be drawn, in pixels: half a long name reaches back in.
+pub const ANCHOR_REACH_PX: u32 = 200;
+
+/// A tile's world position in the world `world` places east of its own.
+pub fn in_world(world_pos: (f32, f32), world: i32) -> (f32, f32) {
+    (world_pos.0 + world as f32, world_pos.1)
+}
+
 /// Bit-key for a world position so it can live in a `HashSet`. A POI icon
 /// and its label come from the same feature point, so their `world_pos`
 /// bits match exactly — that's how the icon pass identifies which markers

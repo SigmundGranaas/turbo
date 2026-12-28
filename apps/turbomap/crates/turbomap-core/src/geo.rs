@@ -41,6 +41,17 @@ impl WorldPoint {
         Self { x, y }
     }
 
+    /// This point in the world the globe's longitudes name, `x` in `[0, 1)`:
+    /// the world repeats east and west. A point already there is unchanged.
+    pub fn on_the_globe(self) -> Self {
+        if (0.0..1.0).contains(&self.x) { self } else { Self { x: self.x.rem_euclid(1.0), y: self.y } }
+    }
+
+    /// The copy of this point closest to `other` as the world repeats.
+    pub fn nearest_to(self, other: WorldPoint) -> Self {
+        Self { x: self.x - (self.x - other.x).round(), y: self.y }
+    }
+
     /// Inverse of [`LatLng::to_world`].
     pub fn to_lat_lng(self) -> LatLng {
         let lng = self.x * 360.0 - 180.0;
