@@ -67,12 +67,12 @@ egui-winit = "0.36"
 # Run (SigmundGranaas/munch, private), the frame turbomap draws on: the device's timeline its host hands the map
 # (munch-gpu), the passes and their programs (munch-passes). A binary that makes a timeline and draws carries the
 # process's executor (munch-work-executor's `carry!`); the browser build connects its worker's (munch-work-browser).
-munch-gpu = { git = "https://github.com/SigmundGranaas/munch.git", rev = "59950fb0ae8353e215c90d99a72e63aefdadb31d" }
-munch-passes = { git = "https://github.com/SigmundGranaas/munch.git", rev = "59950fb0ae8353e215c90d99a72e63aefdadb31d" }
+munch-gpu = { git = "https://github.com/SigmundGranaas/munch.git", rev = "933afaa2c7273ac09f88609aa192c1feb78926ac" }
+munch-passes = { git = "https://github.com/SigmundGranaas/munch.git", rev = "933afaa2c7273ac09f88609aa192c1feb78926ac" }
 # What colour a picture's pixels are in: the host's target is memory holding sRGB-encoded pixels, or linear light.
-munch-color = { git = "https://github.com/SigmundGranaas/munch.git", rev = "59950fb0ae8353e215c90d99a72e63aefdadb31d" }
-munch-work-executor = { git = "https://github.com/SigmundGranaas/munch.git", rev = "59950fb0ae8353e215c90d99a72e63aefdadb31d" }
-munch-work-browser = { git = "https://github.com/SigmundGranaas/munch.git", rev = "59950fb0ae8353e215c90d99a72e63aefdadb31d" }
+munch-color = { git = "https://github.com/SigmundGranaas/munch.git", rev = "933afaa2c7273ac09f88609aa192c1feb78926ac" }
+munch-work-executor = { git = "https://github.com/SigmundGranaas/munch.git", rev = "933afaa2c7273ac09f88609aa192c1feb78926ac" }
+munch-work-browser = { git = "https://github.com/SigmundGranaas/munch.git", rev = "933afaa2c7273ac09f88609aa192c1feb78926ac" }
 
 # Workspace-level lints: match apps/tileserver's strict posture.
 [workspace.lints.rust]
@@ -84,5 +84,5 @@ all = { level = "warn", priority = -1 }
 # munch's forks of naga and wgpu-hal (its third_party/README.md): munch-gpu's submission wait is one of wgpu-hal's
 # changes. A [patch] applies only from the top workspace, so turbomap's names them here.
 [patch.crates-io]
-naga = { git = "https://github.com/SigmundGranaas/munch.git", rev = "59950fb0ae8353e215c90d99a72e63aefdadb31d" }
-wgpu-hal = { git = "https://github.com/SigmundGranaas/munch.git", rev = "59950fb0ae8353e215c90d99a72e63aefdadb31d" }
+naga = { git = "https://github.com/SigmundGranaas/munch.git", rev = "933afaa2c7273ac09f88609aa192c1feb78926ac" }
+wgpu-hal = { git = "https://github.com/SigmundGranaas/munch.git", rev = "933afaa2c7273ac09f88609aa192c1feb78926ac" }
