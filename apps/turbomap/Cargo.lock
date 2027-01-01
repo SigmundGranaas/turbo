@@ -2201,17 +2201,17 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 [[package]]
 name = "munch-blocks-wire"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 
 [[package]]
 name = "munch-color"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 
 [[package]]
 name = "munch-gpu"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 dependencies = [
  "ash",
  "libc",
@@ -2228,7 +2228,7 @@ dependencies = [
 [[package]]
 name = "munch-passes"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 dependencies = [
  "munch-blocks-wire",
  "munch-color",
@@ -2244,7 +2244,7 @@ dependencies = [
 [[package]]
 name = "munch-trace"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -2253,12 +2253,12 @@ dependencies = [
 [[package]]
 name = "munch-work"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 
 [[package]]
 name = "munch-work-browser"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 dependencies = [
  "js-sys",
  "munch-work",
@@ -2270,7 +2270,7 @@ dependencies = [
 [[package]]
 name = "munch-work-executor"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-deque",
@@ -2287,7 +2287,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -5125,7 +5125,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=933afaa2c7273ac09f88609aa192c1feb78926ac#933afaa2c7273ac09f88609aa192c1feb78926ac"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=4552e7c65bb3fe12563038234496d02efc64fd36#4552e7c65bb3fe12563038234496d02efc64fd36"
 dependencies = [
  "android_system_properties",
  "arrayvec",
