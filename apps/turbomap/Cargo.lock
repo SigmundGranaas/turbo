@@ -1088,7 +1088,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1729,7 +1729,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2201,17 +2201,17 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 [[package]]
 name = "munch-blocks-wire"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 
 [[package]]
 name = "munch-color"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 
 [[package]]
 name = "munch-gpu"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "ash",
  "libc",
@@ -2228,7 +2228,7 @@ dependencies = [
 [[package]]
 name = "munch-passes"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "munch-blocks-wire",
  "munch-color",
@@ -2239,12 +2239,13 @@ dependencies = [
  "smallvec",
  "thiserror 2.0.18",
  "wgpu",
+ "wgpu-core",
 ]
 
 [[package]]
 name = "munch-trace"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -2253,12 +2254,12 @@ dependencies = [
 [[package]]
 name = "munch-work"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 
 [[package]]
 name = "munch-work-browser"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "js-sys",
  "munch-work",
@@ -2270,7 +2271,7 @@ dependencies = [
 [[package]]
 name = "munch-work-executor"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-deque",
@@ -2287,7 +2288,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -3435,7 +3436,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3881,7 +3882,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5053,9 +5054,8 @@ dependencies = [
 
 [[package]]
 name = "wgpu-core"
-version = "30.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08763620e76fc980bca7bf84de82568614487a53172dd968d89187282eb87fa2"
+version = "30.0.2"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -5125,7 +5125,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=8a4b54def909ef5e659b53beb7798ab6d422fb9f#8a4b54def909ef5e659b53beb7798ab6d422fb9f"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -5209,7 +5209,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
