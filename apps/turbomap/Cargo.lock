@@ -2201,17 +2201,17 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 [[package]]
 name = "munch-blocks-wire"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 
 [[package]]
 name = "munch-color"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 
 [[package]]
 name = "munch-gpu"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "ash",
  "libc",
@@ -2228,7 +2228,7 @@ dependencies = [
 [[package]]
 name = "munch-passes"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "munch-blocks-wire",
  "munch-color",
@@ -2245,7 +2245,7 @@ dependencies = [
 [[package]]
 name = "munch-trace"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -2254,12 +2254,12 @@ dependencies = [
 [[package]]
 name = "munch-work"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 
 [[package]]
 name = "munch-work-browser"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "js-sys",
  "munch-work",
@@ -2271,7 +2271,7 @@ dependencies = [
 [[package]]
 name = "munch-work-executor"
 version = "0.1.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-deque",
@@ -2288,7 +2288,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -5055,7 +5055,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.2"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -5125,7 +5125,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.0"
-source = "git+https://github.com/SigmundGranaas/munch.git?rev=0a65df5a472d5b1a68615365bf20e44c5162c18b#0a65df5a472d5b1a68615365bf20e44c5162c18b"
+source = "git+https://github.com/SigmundGranaas/munch.git?rev=ee40145e7eea917ee9bd9d25c1c56c5a8306132f#ee40145e7eea917ee9bd9d25c1c56c5a8306132f"
 dependencies = [
  "android_system_properties",
  "arrayvec",
